@@ -36,6 +36,8 @@ const CONFIG = {
   healthPort: Number(process.env.PORT) || 8080,
   // The app runs with a UTC clock, so the footer time names the zone itself.
   timeZone: "Europe/Helsinki",
+  // Google Apps Script web app that appends a row to the LOGS sheet.
+  logUrl: process.env.LOG_WEBHOOK_URL || "",
 };
 
 const ACTIVITY_NAMES = {
@@ -85,6 +87,50 @@ function embedFor(user) {
 /** Only members with Manage Server may use the panel. */
 function isAdmin(interaction) {
   return Boolean(interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild));
+}
+
+// ---- Logging ----------------------------------------------------------------------------
+
+/** Timestamp for the sheet, for example "10.12.2026 01:57". */
+function nowStamp() {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: CONFIG.timeZone,
+  }).formatToParts(new Date());
+
+  const part = (type) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${part("day")}.${part("month")}.${part("year")} ${part("hour")}:${part("minute")}`;
+}
+
+/**
+ * Adds one row to the LOGS sheet: author, action, timestamp. Logging never
+ * stops the bot: a failed write only prints a line in the console.
+ */
+let warnedNoLogUrl = false;
+
+async function logAction(author, action) {
+  if (!CONFIG.logUrl) {
+    if (!warnedNoLogUrl) {
+      console.warn("LOG_WEBHOOK_URL is not set, so nothing is logged.");
+      warnedNoLogUrl = true;
+    }
+    return;
+  }
+
+  try {
+    await fetch(CONFIG.logUrl, {
+      method: "POST",
+      headers: { "content-type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ author, action, timestamp: nowStamp() }),
+    });
+  } catch (err) {
+    console.error(`failed to write the log:`, err.message);
+  }
 }
 
 // ---- Presence ---------------------------------------------------------------------------
@@ -199,6 +245,7 @@ async function openPanel(interaction) {
     return;
   }
 
+  void logAction(interaction.user.username, "Opened the admin panel");
   await interaction.reply(panelReply(interaction));
 }
 
@@ -216,6 +263,7 @@ async function handlePanel(interaction) {
   if (interaction.customId === "admin:status") {
     presence.status = interaction.values[0];
     showPresence(interaction.client);
+    void logAction(interaction.user.username, `Changed the status to ${presence.status}`);
     await interaction.update(panelReply(interaction));
     return;
   }
@@ -276,9 +324,15 @@ async function handlePresenceModal(interaction) {
     .filter(Boolean)
     .slice(0, 20);
 
+  const before = presence.presets.length;
   presence.presets = lines.map(parsePresence);
   presence.index = 0;
   showPresence(interaction.client);
+
+  void logAction(
+    interaction.user.username,
+    `Changed the rotating presence from ${before} to ${presence.presets.length} entries`,
+  );
 
   await interaction.update(panelReply(interaction));
 }
@@ -289,6 +343,7 @@ async function giveMemberRole(member) {
   try {
     await member.roles.add(CONFIG.memberRoleId);
     console.log(`gave ${CONFIG.memberRoleId} to ${member.user.tag} in ${member.guild.id}`);
+    void logAction("TFH Automation", `Gave the member role to ${member.user.tag}`);
   } catch (err) {
     console.error(
       `failed to give ${CONFIG.memberRoleId} to ${member.user.tag} in ${member.guild.id}:`,
@@ -339,6 +394,8 @@ async function announceStartup(client) {
   const embed = embedFor("TFH Automation")
     .setTitle("TFH Automation is online")
     .setDescription(`Bot **${client.user.username}** started and is ready to use.`);
+
+  void logAction("TFH Automation", "Bot started");
 
   await channel.send({ embeds: [embed] }).catch((err) => {
     console.error("failed to send the startup embed:", err.message);
@@ -417,6 +474,8 @@ async function handlePing(interaction) {
   );
 
   await interaction.editReply({ embeds: [embed] });
+
+  void logAction(interaction.user.username, "Ran /ping");
 }
 
 // A new member has no access at first. After the wait, give them the role.

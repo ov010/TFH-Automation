@@ -40,6 +40,22 @@ because Homedroid Deploy expects a port.
 Homedroid Deploy builds this repository with `npm install` and starts it with
 `node index.js`. Every push to `main` deploys again after about 5 minutes.
 
+## Logs
+
+Every action goes to the Google Sheet, tab **LOGS**: B = author, C = action,
+D = timestamp. The first row used is row 4.
+
+The bot cannot log in to Google, so a small Apps Script app in the sheet does
+the writing:
+
+1. Open the sheet, then **Extensions → Apps Script**.
+2. Replace the code with `apps-script/Code.gs` from this folder, and save.
+3. **Deploy → New deployment → Web app**. Execute as **Me**, access **Anyone**.
+4. Copy the web app URL and set it as `LOG_WEBHOOK_URL` in the Homedroid deploy
+   environment variables.
+
+Without `LOG_WEBHOOK_URL` the bot still works, but it logs nothing.
+
 ## Discord settings
 
 - Turn on **Server Members Intent** in the Discord Developer Portal, otherwise
