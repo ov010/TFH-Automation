@@ -11,8 +11,6 @@ const http = require("node:http");
 const {
   ActionRowBuilder,
   ActivityType,
-  ButtonBuilder,
-  ButtonStyle,
   Client,
   EmbedBuilder,
   Events,
@@ -122,60 +120,54 @@ function startPresence(client) {
 }
 
 // ---- The /admin panel -------------------------------------------------------------------
+// Two dropdowns: Status and Presence. The Presence menu opens a form where the
+// notes of one presence can be edited.
 
-function panelEmbed(user) {
-  const preset = currentPreset();
-  const list = presence.presets.length
-    ? presence.presets
-        .map((p, i) => `${i === presence.index % presence.presets.length ? "▶ " : ""}${ACTIVITY_NAMES[p.type]} ${p.name}`)
-        .join("\n")
-    : "No presets yet.";
+function panelContent(user) {
+  const list = presence.presets
+    .map((p, i) => `${i + 1}. ${ACTIVITY_NAMES[p.type]} ${p.name}`)
+    .join("\n");
 
-  return embedFor(user)
-    .setTitle("TFH Automation admin")
-    .addFields(
-      { name: "Status", value: presence.status, inline: true },
-      { name: "Rotation", value: presence.rotating ? "on, every 30 seconds" : "off", inline: true },
-      {
-        name: "Showing now",
-        value: preset ? `${ACTIVITY_NAMES[preset.type]} ${preset.name}` : "nothing",
-      },
-      { name: "Presets", value: list },
-    )
-    .setDescription("Use the menu and the buttons below. Only members with **Manage Server** can use them.");
+  return [
+    "**TFH Automation admin**",
+    `Status: **${presence.status}**`,
+    list,
+    `-# ${footer(user)}`,
+  ].join("\n");
 }
 
-function panelComponents() {
-  const statusMenu = new StringSelectMenuBuilder()
+function statusMenu() {
+  return new StringSelectMenuBuilder()
     .setCustomId("admin:status")
-    .setPlaceholder("Set the bot status")
+    .setPlaceholder("Status")
     .addOptions(
       { label: "Online", value: "online", default: presence.status === "online" },
       { label: "Idle", value: "idle", default: presence.status === "idle" },
       { label: "Do Not Disturb", value: "dnd", default: presence.status === "dnd" },
     );
+}
 
-  const buttons = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId("admin:toggle")
-      .setLabel(presence.rotating ? "Turn rotation off" : "Turn rotation on")
-      .setStyle(presence.rotating ? ButtonStyle.Secondary : ButtonStyle.Success),
-    new ButtonBuilder()
-      .setCustomId("admin:next")
-      .setLabel("Next presence")
-      .setStyle(ButtonStyle.Primary)
-      .setDisabled(presence.presets.length < 2),
-    new ButtonBuilder()
-      .setCustomId("admin:add")
-      .setLabel("Add presence")
-      .setStyle(ButtonStyle.Secondary),
-  );
-
-  return [new ActionRowBuilder().addComponents(statusMenu), buttons];
+function presenceMenu() {
+  return new StringSelectMenuBuilder()
+    .setCustomId("admin:presence")
+    .setPlaceholder("Presence")
+    .addOptions(
+      presence.presets.map((p, i) => ({
+        label: `Presence ${i + 1}`,
+        description: `${ACTIVITY_NAMES[p.type]} ${p.name}`.slice(0, 100),
+        value: String(i),
+      })),
+    );
 }
 
 function panelReply(interaction) {
-  return { embeds: [panelEmbed(interaction.user.username)], components: panelComponents() };
+  return {
+    content: panelContent(interaction.user.username),
+    components: [
+      new ActionRowBuilder().addComponents(statusMenu()),
+      new ActionRowBuilder().addComponents(presenceMenu()),
+    ],
+  };
 }
 
 /** The public "no permission" answer, still an embed with the footer. */
@@ -200,37 +192,30 @@ async function handlePanel(interaction) {
     return;
   }
 
-  if (interaction.isStringSelectMenu() && interaction.customId === "admin:status") {
+  if (interaction.customId === "admin:status") {
     presence.status = interaction.values[0];
     showPresence(interaction.client);
     await interaction.update(panelReply(interaction));
     return;
   }
 
-  if (interaction.isButton() && interaction.customId === "admin:toggle") {
-    presence.rotating = !presence.rotating;
-    showPresence(interaction.client);
-    await interaction.update(panelReply(interaction));
-    return;
-  }
+  if (interaction.customId === "admin:presence") {
+    const slot = Number(interaction.values[0]);
+    const preset = presence.presets[slot];
+    if (!preset) {
+      return;
+    }
 
-  if (interaction.isButton() && interaction.customId === "admin:next") {
-    presence.index = (presence.index + 1) % presence.presets.length;
-    showPresence(interaction.client);
-    await interaction.update(panelReply(interaction));
-    return;
-  }
-
-  if (interaction.isButton() && interaction.customId === "admin:add") {
     const modal = new ModalBuilder()
-      .setCustomId("admin:add-modal")
-      .setTitle("Add a presence")
+      .setCustomId(`admin:presence-modal:${slot}`)
+      .setTitle(`Presence ${slot + 1} notes`)
       .addComponents(
         new ActionRowBuilder().addComponents(
           new TextInputBuilder()
             .setCustomId("text")
-            .setLabel("Text, for example: Watching the HSL network")
+            .setLabel("Notes, for example: Watching the HSL network")
             .setStyle(TextInputStyle.Short)
+            .setValue(`${ACTIVITY_NAMES[preset.type]} ${preset.name}`.slice(0, 128))
             .setMaxLength(128)
             .setRequired(true),
         ),
@@ -240,9 +225,14 @@ async function handlePanel(interaction) {
   }
 }
 
-async function handleAddPresence(interaction) {
+async function handlePresenceModal(interaction) {
   if (!isAdmin(interaction)) {
     await denied(interaction);
+    return;
+  }
+
+  const slot = Number(interaction.customId.split(":")[2]);
+  if (!Number.isInteger(slot) || !presence.presets[slot]) {
     return;
   }
 
@@ -256,13 +246,13 @@ async function handleAddPresence(interaction) {
         listening: ActivityType.Listening,
         competing: ActivityType.Competing,
       }[match[1].toLowerCase()]
-    : ActivityType.Playing;
+    : presence.presets[slot].type;
   const name = (match ? match[2] : text).slice(0, 128);
 
-  presence.presets.push({ type, name });
+  presence.presets[slot] = { type, name };
   showPresence(interaction.client);
 
-  await interaction.reply(panelReply(interaction));
+  await interaction.update(panelReply(interaction));
 }
 
 // ---- Member role ------------------------------------------------------------------------
@@ -365,12 +355,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
 
-    if (interaction.isModalSubmit() && interaction.customId === "admin:add-modal") {
-      await handleAddPresence(interaction);
+    if (interaction.isModalSubmit() && interaction.customId.startsWith("admin:presence-modal:")) {
+      await handlePresenceModal(interaction);
       return;
     }
 
-    if (interaction.isStringSelectMenu() || interaction.isButton()) {
+    if (interaction.isStringSelectMenu()) {
       await handlePanel(interaction);
     }
   } catch (err) {
