@@ -11,6 +11,8 @@ const http = require("node:http");
 const {
   ActionRowBuilder,
   ActivityType,
+  ButtonBuilder,
+  ButtonStyle,
   Client,
   EmbedBuilder,
   Events,
@@ -120,20 +122,32 @@ function startPresence(client) {
 }
 
 // ---- The /admin panel -------------------------------------------------------------------
-// Two dropdowns: Status and Presence. The Presence menu opens a form where the
-// notes of one presence can be edited.
+// An embed, with a Status dropdown and a Presence button below it. The button
+// opens a form with one status line per row.
 
-function panelContent(user) {
-  const list = presence.presets
-    .map((p, i) => `${i + 1}. ${ACTIVITY_NAMES[p.type]} ${p.name}`)
-    .join("\n");
+function panelEmbed(user) {
+  const preset = currentPreset();
+  const list = presence.presets.length
+    ? presence.presets
+        .map((p, i) => {
+          const mark = i === presence.index % presence.presets.length ? "▶ " : "";
+          return `${mark}${ACTIVITY_NAMES[p.type]} ${p.name}`;
+        })
+        .join("\n")
+        .slice(0, 1024)
+    : "No presences yet. Use the **Presence** button to add lines.";
 
-  return [
-    "**TFH Automation admin**",
-    `Status: **${presence.status}**`,
-    list,
-    `-# ${footer(user)}`,
-  ].join("\n");
+  return embedFor(user)
+    .setTitle("TFH Automation admin")
+    .addFields(
+      { name: "Status", value: presence.status, inline: true },
+      {
+        name: "Showing now",
+        value: preset ? `${ACTIVITY_NAMES[preset.type]} ${preset.name}` : "nothing",
+        inline: true,
+      },
+      { name: `Presences (${presence.presets.length})`, value: list },
+    );
 }
 
 function statusMenu() {
@@ -147,25 +161,19 @@ function statusMenu() {
     );
 }
 
-function presenceMenu() {
-  return new StringSelectMenuBuilder()
+function presenceButton() {
+  return new ButtonBuilder()
     .setCustomId("admin:presence")
-    .setPlaceholder("Presence")
-    .addOptions(
-      presence.presets.map((p, i) => ({
-        label: `Presence ${i + 1}`,
-        description: `${ACTIVITY_NAMES[p.type]} ${p.name}`.slice(0, 100),
-        value: String(i),
-      })),
-    );
+    .setLabel("Presence")
+    .setStyle(ButtonStyle.Primary);
 }
 
 function panelReply(interaction) {
   return {
-    content: panelContent(interaction.user.username),
+    embeds: [panelEmbed(interaction.user.username)],
     components: [
       new ActionRowBuilder().addComponents(statusMenu()),
-      new ActionRowBuilder().addComponents(presenceMenu()),
+      new ActionRowBuilder().addComponents(presenceButton()),
     ],
   };
 }
@@ -200,29 +208,46 @@ async function handlePanel(interaction) {
   }
 
   if (interaction.customId === "admin:presence") {
-    const slot = Number(interaction.values[0]);
-    const preset = presence.presets[slot];
-    if (!preset) {
-      return;
-    }
+    const current = presence.presets
+      .map((p) => `${ACTIVITY_NAMES[p.type]} ${p.name}`)
+      .join("\n")
+      .slice(0, 4000);
 
     const modal = new ModalBuilder()
-      .setCustomId(`admin:presence-modal:${slot}`)
-      .setTitle(`Presence ${slot + 1} notes`)
+      .setCustomId("admin:presence-modal")
+      .setTitle("Status messages")
       .addComponents(
         new ActionRowBuilder().addComponents(
           new TextInputBuilder()
-            .setCustomId("text")
-            .setLabel("Notes, for example: Watching the HSL network")
-            .setStyle(TextInputStyle.Short)
-            .setValue(`${ACTIVITY_NAMES[preset.type]} ${preset.name}`.slice(0, 128))
-            .setMaxLength(128)
-            .setRequired(true),
+            .setCustomId("lines")
+            .setLabel("One status message per line")
+            .setStyle(TextInputStyle.Paragraph)
+            .setValue(current)
+            .setMaxLength(4000)
+            .setRequired(false),
         ),
       );
 
     await interaction.showModal(modal);
   }
+}
+
+/** Turns one line into a presence. "Watching x" sets the type, otherwise Playing. */
+function parsePresence(line) {
+  const match = /^(playing|watching|listening|competing)\s+(.+)$/i.exec(line);
+  if (!match) {
+    return { type: ActivityType.Playing, name: line.slice(0, 128) };
+  }
+
+  return {
+    type: {
+      playing: ActivityType.Playing,
+      watching: ActivityType.Watching,
+      listening: ActivityType.Listening,
+      competing: ActivityType.Competing,
+    }[match[1].toLowerCase()],
+    name: match[2].slice(0, 128),
+  };
 }
 
 async function handlePresenceModal(interaction) {
@@ -231,25 +256,15 @@ async function handlePresenceModal(interaction) {
     return;
   }
 
-  const slot = Number(interaction.customId.split(":")[2]);
-  if (!Number.isInteger(slot) || !presence.presets[slot]) {
-    return;
-  }
+  const lines = interaction.fields
+    .getTextInputValue("lines")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 20);
 
-  const text = interaction.fields.getTextInputValue("text").trim();
-  const match = /^(playing|watching|listening|competing)\s+(.+)$/i.exec(text);
-
-  const type = match
-    ? {
-        playing: ActivityType.Playing,
-        watching: ActivityType.Watching,
-        listening: ActivityType.Listening,
-        competing: ActivityType.Competing,
-      }[match[1].toLowerCase()]
-    : presence.presets[slot].type;
-  const name = (match ? match[2] : text).slice(0, 128);
-
-  presence.presets[slot] = { type, name };
+  presence.presets = lines.map(parsePresence);
+  presence.index = 0;
   showPresence(interaction.client);
 
   await interaction.update(panelReply(interaction));
@@ -355,12 +370,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
 
-    if (interaction.isModalSubmit() && interaction.customId.startsWith("admin:presence-modal:")) {
+    if (interaction.isModalSubmit() && interaction.customId === "admin:presence-modal") {
       await handlePresenceModal(interaction);
       return;
     }
 
-    if (interaction.isStringSelectMenu()) {
+    if (interaction.isStringSelectMenu() || interaction.isButton()) {
       await handlePanel(interaction);
     }
   } catch (err) {

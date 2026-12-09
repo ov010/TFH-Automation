@@ -6,9 +6,9 @@ Homedroid Deploy.
 ## What it does
 
 - `/ping` — answers with an embed that shows the round trip and the API latency.
-- `/admin` — a panel with two dropdowns. **Status** sets online, idle or do not
-  disturb. **Presence** opens a form to edit the notes of one rotating presence.
-  It needs **Manage Server**.
+- `/admin` — an embed panel. Under it, a **Status** dropdown sets online, idle or
+  do not disturb, and a **Presence** button opens a form with one status message
+  per line. It needs **Manage Server**.
 - When a member joins, the member waits 3 minutes with no access, then the bot
   adds the role `1580361242751672470`.
 - After a restart, the bot checks members again and gives the role to the ones
