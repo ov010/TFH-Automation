@@ -11,8 +11,6 @@ const http = require("node:http");
 const {
   ActionRowBuilder,
   ActivityType,
-  ButtonBuilder,
-  ButtonStyle,
   Client,
   EmbedBuilder,
   Events,
@@ -122,8 +120,8 @@ function startPresence(client) {
 }
 
 // ---- The /admin panel -------------------------------------------------------------------
-// An embed, with a Status dropdown and a Presence button below it. The button
-// opens a form with one status line per row.
+// An embed with one dropdown below it: "More admin actions". One option opens
+// the status list, the other opens the form for the rotating presence.
 
 function panelEmbed(user) {
   const preset = currentPreset();
@@ -135,7 +133,7 @@ function panelEmbed(user) {
         })
         .join("\n")
         .slice(0, 1024)
-    : "No presences yet. Use the **Presence** button to add lines.";
+    : "No presences yet. Use **Change rotating presence** in the menu to add lines.";
 
   return embedFor(user)
     .setTitle("TFH Automation admin")
@@ -150,10 +148,30 @@ function panelEmbed(user) {
     );
 }
 
+/** The only menu of the panel: status and presence actions in one list. */
+function actionsMenu() {
+  return new StringSelectMenuBuilder()
+    .setCustomId("admin:menu")
+    .setPlaceholder("More admin actions")
+    .addOptions(
+      {
+        label: "Change bot status",
+        description: "Set Online, Idle or Do Not Disturb.",
+        value: "status",
+      },
+      {
+        label: "Change rotating presence",
+        description: "Edit the bot's rotating status messages.",
+        value: "presence",
+      },
+    );
+}
+
+/** Status choices, shown after "Change bot status". */
 function statusMenu() {
   return new StringSelectMenuBuilder()
     .setCustomId("admin:status")
-    .setPlaceholder("Status")
+    .setPlaceholder("Choose a status")
     .addOptions(
       { label: "Online", value: "online", default: presence.status === "online" },
       { label: "Idle", value: "idle", default: presence.status === "idle" },
@@ -161,20 +179,10 @@ function statusMenu() {
     );
 }
 
-function presenceButton() {
-  return new ButtonBuilder()
-    .setCustomId("admin:presence")
-    .setLabel("Presence")
-    .setStyle(ButtonStyle.Primary);
-}
-
-function panelReply(interaction) {
+function panelReply(interaction, menu = actionsMenu()) {
   return {
     embeds: [panelEmbed(interaction.user.username)],
-    components: [
-      new ActionRowBuilder().addComponents(statusMenu()),
-      new ActionRowBuilder().addComponents(presenceButton()),
-    ],
+    components: [new ActionRowBuilder().addComponents(menu)],
   };
 }
 
@@ -200,6 +208,11 @@ async function handlePanel(interaction) {
     return;
   }
 
+  if (interaction.customId === "admin:menu" && interaction.values[0] === "status") {
+    await interaction.update(panelReply(interaction, statusMenu()));
+    return;
+  }
+
   if (interaction.customId === "admin:status") {
     presence.status = interaction.values[0];
     showPresence(interaction.client);
@@ -207,7 +220,7 @@ async function handlePanel(interaction) {
     return;
   }
 
-  if (interaction.customId === "admin:presence") {
+  if (interaction.customId === "admin:menu" && interaction.values[0] === "presence") {
     const current = presence.presets
       .map((p) => `${ACTIVITY_NAMES[p.type]} ${p.name}`)
       .join("\n")
@@ -375,7 +388,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
 
-    if (interaction.isStringSelectMenu() || interaction.isButton()) {
+    if (interaction.isStringSelectMenu()) {
       await handlePanel(interaction);
     }
   } catch (err) {
