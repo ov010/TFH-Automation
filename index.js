@@ -25,6 +25,8 @@ const CONFIG = {
   joinWaitMs: 3 * 60 * 1000,
   // Homedroid Deploy gives $PORT and expects the app to listen on it.
   healthPort: Number(process.env.PORT) || 8080,
+  // The app runs with a UTC clock, so the footer time names the zone itself.
+  timeZone: "Europe/Helsinki",
 };
 
 const commands = [
@@ -33,10 +35,11 @@ const commands = [
 
 /** Footer of every embed: "TFH Automation | time | requested by". */
 function footer(user) {
-  const time = new Intl.DateTimeFormat(undefined, {
+  const time = new Intl.DateTimeFormat("en-GB", {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
+    timeZone: CONFIG.timeZone,
   }).format(new Date());
 
   return `TFH Automation | ${time} | requested by ${user}`;
