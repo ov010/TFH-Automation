@@ -6,6 +6,9 @@ Homedroid Deploy.
 ## What it does
 
 - `/ping` — answers with an embed that shows the round trip and the API latency.
+- `/admin` — a panel for the rotating presence and the status. It has a status
+  menu, a rotation on/off button, a next-presence button and a button to add a
+  presence. It needs **Manage Server**.
 - When a member joins, the member waits 3 minutes with no access, then the bot
   adds the role `1580361242751672470`.
 - After a restart, the bot checks members again and gives the role to the ones

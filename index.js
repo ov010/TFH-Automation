@@ -9,11 +9,20 @@
 
 const http = require("node:http");
 const {
+  ActionRowBuilder,
+  ActivityType,
+  ButtonBuilder,
+  ButtonStyle,
   Client,
   EmbedBuilder,
   Events,
   GatewayIntentBits,
+  ModalBuilder,
+  PermissionFlagsBits,
   SlashCommandBuilder,
+  StringSelectMenuBuilder,
+  TextInputBuilder,
+  TextInputStyle,
 } = require("discord.js");
 
 const CONFIG = {
@@ -23,14 +32,39 @@ const CONFIG = {
   startupChannelId: "1580366913958187079",
   // How long a new member waits without access.
   joinWaitMs: 3 * 60 * 1000,
+  // How often the rotating presence changes.
+  presenceIntervalMs: 30 * 1000,
   // Homedroid Deploy gives $PORT and expects the app to listen on it.
   healthPort: Number(process.env.PORT) || 8080,
   // The app runs with a UTC clock, so the footer time names the zone itself.
   timeZone: "Europe/Helsinki",
 };
 
+const ACTIVITY_NAMES = {
+  [ActivityType.Playing]: "Playing",
+  [ActivityType.Watching]: "Watching",
+  [ActivityType.Listening]: "Listening",
+  [ActivityType.Competing]: "Competing",
+};
+
+// The presence the bot rotates through. The panel can change this list.
+const presence = {
+  status: "online",
+  rotating: true,
+  index: 0,
+  presets: [
+    { type: ActivityType.Playing, name: "Transport for Helsinki" },
+    { type: ActivityType.Watching, name: "the HSL network" },
+    { type: ActivityType.Listening, name: "tram announcements" },
+  ],
+};
+
 const commands = [
   new SlashCommandBuilder().setName("ping").setDescription("Show the bot's latency.").toJSON(),
+  new SlashCommandBuilder()
+    .setName("admin")
+    .setDescription("Open the presence and status panel.")
+    .toJSON(),
 ];
 
 /** Footer of every embed: "TFH Automation | time | requested by". */
@@ -49,6 +83,189 @@ function footer(user) {
 function embedFor(user) {
   return new EmbedBuilder().setFooter({ text: footer(user) });
 }
+
+/** Only members with Manage Server may use the panel. */
+function isAdmin(interaction) {
+  return Boolean(interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild));
+}
+
+// ---- Presence ---------------------------------------------------------------------------
+
+function currentPreset() {
+  return presence.presets[presence.index % presence.presets.length];
+}
+
+function showPresence(client) {
+  const preset = currentPreset();
+  if (!preset) {
+    client.user.setPresence({ status: presence.status, activities: [] });
+    return;
+  }
+
+  client.user.setPresence({
+    status: presence.status,
+    activities: [{ type: preset.type, name: preset.name }],
+  });
+}
+
+function startPresence(client) {
+  showPresence(client);
+
+  setInterval(() => {
+    if (!presence.rotating || presence.presets.length < 2) {
+      return;
+    }
+
+    presence.index = (presence.index + 1) % presence.presets.length;
+    showPresence(client);
+  }, CONFIG.presenceIntervalMs);
+}
+
+// ---- The /admin panel -------------------------------------------------------------------
+
+function panelEmbed(user) {
+  const preset = currentPreset();
+  const list = presence.presets.length
+    ? presence.presets
+        .map((p, i) => `${i === presence.index % presence.presets.length ? "▶ " : ""}${ACTIVITY_NAMES[p.type]} ${p.name}`)
+        .join("\n")
+    : "No presets yet.";
+
+  return embedFor(user)
+    .setTitle("TFH Automation admin")
+    .addFields(
+      { name: "Status", value: presence.status, inline: true },
+      { name: "Rotation", value: presence.rotating ? "on, every 30 seconds" : "off", inline: true },
+      {
+        name: "Showing now",
+        value: preset ? `${ACTIVITY_NAMES[preset.type]} ${preset.name}` : "nothing",
+      },
+      { name: "Presets", value: list },
+    )
+    .setDescription("Use the menu and the buttons below. Only members with **Manage Server** can use them.");
+}
+
+function panelComponents() {
+  const statusMenu = new StringSelectMenuBuilder()
+    .setCustomId("admin:status")
+    .setPlaceholder("Set the bot status")
+    .addOptions(
+      { label: "Online", value: "online", default: presence.status === "online" },
+      { label: "Idle", value: "idle", default: presence.status === "idle" },
+      { label: "Do Not Disturb", value: "dnd", default: presence.status === "dnd" },
+    );
+
+  const buttons = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId("admin:toggle")
+      .setLabel(presence.rotating ? "Turn rotation off" : "Turn rotation on")
+      .setStyle(presence.rotating ? ButtonStyle.Secondary : ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId("admin:next")
+      .setLabel("Next presence")
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(presence.presets.length < 2),
+    new ButtonBuilder()
+      .setCustomId("admin:add")
+      .setLabel("Add presence")
+      .setStyle(ButtonStyle.Secondary),
+  );
+
+  return [new ActionRowBuilder().addComponents(statusMenu), buttons];
+}
+
+function panelReply(interaction) {
+  return { embeds: [panelEmbed(interaction.user.username)], components: panelComponents() };
+}
+
+/** The public "no permission" answer, still an embed with the footer. */
+function denied(interaction) {
+  return interaction.reply({
+    embeds: [embedFor(interaction.user.username).setTitle("You need the Manage Server permission.")],
+  });
+}
+
+async function openPanel(interaction) {
+  if (!isAdmin(interaction)) {
+    await denied(interaction);
+    return;
+  }
+
+  await interaction.reply(panelReply(interaction));
+}
+
+async function handlePanel(interaction) {
+  if (!isAdmin(interaction)) {
+    await denied(interaction);
+    return;
+  }
+
+  if (interaction.isStringSelectMenu() && interaction.customId === "admin:status") {
+    presence.status = interaction.values[0];
+    showPresence(interaction.client);
+    await interaction.update(panelReply(interaction));
+    return;
+  }
+
+  if (interaction.isButton() && interaction.customId === "admin:toggle") {
+    presence.rotating = !presence.rotating;
+    showPresence(interaction.client);
+    await interaction.update(panelReply(interaction));
+    return;
+  }
+
+  if (interaction.isButton() && interaction.customId === "admin:next") {
+    presence.index = (presence.index + 1) % presence.presets.length;
+    showPresence(interaction.client);
+    await interaction.update(panelReply(interaction));
+    return;
+  }
+
+  if (interaction.isButton() && interaction.customId === "admin:add") {
+    const modal = new ModalBuilder()
+      .setCustomId("admin:add-modal")
+      .setTitle("Add a presence")
+      .addComponents(
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder()
+            .setCustomId("text")
+            .setLabel("Text, for example: Watching the HSL network")
+            .setStyle(TextInputStyle.Short)
+            .setMaxLength(128)
+            .setRequired(true),
+        ),
+      );
+
+    await interaction.showModal(modal);
+  }
+}
+
+async function handleAddPresence(interaction) {
+  if (!isAdmin(interaction)) {
+    await denied(interaction);
+    return;
+  }
+
+  const text = interaction.fields.getTextInputValue("text").trim();
+  const match = /^(playing|watching|listening|competing)\s+(.+)$/i.exec(text);
+
+  const type = match
+    ? {
+        playing: ActivityType.Playing,
+        watching: ActivityType.Watching,
+        listening: ActivityType.Listening,
+        competing: ActivityType.Competing,
+      }[match[1].toLowerCase()]
+    : ActivityType.Playing;
+  const name = (match ? match[2] : text).slice(0, 128);
+
+  presence.presets.push({ type, name });
+  showPresence(interaction.client);
+
+  await interaction.reply(panelReply(interaction));
+}
+
+// ---- Member role ------------------------------------------------------------------------
 
 async function giveMemberRole(member) {
   try {
@@ -106,9 +323,11 @@ async function announceStartup(client) {
     .setDescription(`Bot **${client.user.username}** started and is ready to use.`);
 
   await channel.send({ embeds: [embed] }).catch((err) => {
-    console.error(`failed to send the startup embed:`, err.message);
+    console.error("failed to send the startup embed:", err.message);
   });
 }
+
+// ---- Discord client ---------------------------------------------------------------------
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
@@ -116,6 +335,8 @@ const client = new Client({
 
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`TFH Automation online as ${readyClient.user.tag}`);
+
+  startPresence(readyClient);
 
   for (const [guildId, guild] of readyClient.guilds.cache) {
     try {
@@ -134,14 +355,34 @@ client.once(Events.ClientReady, async (readyClient) => {
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
-  if (!interaction.isChatInputCommand() || interaction.commandName !== "ping") {
-    return;
-  }
+  try {
+    if (interaction.isChatInputCommand()) {
+      if (interaction.commandName === "ping") {
+        await handlePing(interaction);
+      } else if (interaction.commandName === "admin") {
+        await openPanel(interaction);
+      }
+      return;
+    }
 
+    if (interaction.isModalSubmit() && interaction.customId === "admin:add-modal") {
+      await handleAddPresence(interaction);
+      return;
+    }
+
+    if (interaction.isStringSelectMenu() || interaction.isButton()) {
+      await handlePanel(interaction);
+    }
+  } catch (err) {
+    console.error("failed to handle an interaction:", err.message);
+  }
+});
+
+async function handlePing(interaction) {
   const apiStart = Date.now();
   let api = "failed";
   try {
-    await client.user.fetch();
+    await interaction.client.user.fetch();
     api = `${Date.now() - apiStart} ms`;
   } catch {
     // Keep "failed".
@@ -157,10 +398,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
     `Pong! 🏓 round trip: ${roundTrip} ms · API: ${api}`,
   );
 
-  await interaction.editReply({ embeds: [embed] }).catch((err) => {
-    console.error("failed to update the /ping answer:", err.message);
-  });
-});
+  await interaction.editReply({ embeds: [embed] });
+}
 
 // A new member has no access at first. After the wait, give them the role.
 client.on(Events.GuildMemberAdd, (member) => scheduleMemberRole(member, CONFIG.joinWaitMs));
