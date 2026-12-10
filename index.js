@@ -32,6 +32,7 @@ const CONFIG = {
   // Role that every new member gets after the waiting time.
   memberRoleId: "1580361242751672470",
   // Role that may use the bot, together with the server administrators.
+  // A new member gets this role too, after the same wait.
   accessRoleId: "1580378286167429250",
   // Channel that receives the startup embed.
   startupChannelId: "1580366913958187079",
@@ -62,6 +63,9 @@ function stateFile() {
 }
 
 // Status codes of every action. They go in column E of the LOGS sheet.
+// The roles a member gets after the wait.
+const JOIN_ROLES = [CONFIG.memberRoleId, CONFIG.accessRoleId];
+
 const CODE = {
   CLEAR: "101",
   WARNING: "202",
@@ -95,8 +99,29 @@ const presence = {
   status: "online",
   rotating: true,
   index: 0,
+  // Color of every embed. The admin panel can change it.
+  color: "#5865f2",
   presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
 };
+
+// Colors the admin panel offers. A custom hex value is also allowed.
+const COLOR_CHOICES = [
+  ["Blue", "#5865f2"],
+  ["Green", "#57f287"],
+  ["Yellow", "#fee75c"],
+  ["Red", "#ed4245"],
+  ["Orange", "#e67e22"],
+  ["Purple", "#9b59b6"],
+  ["Pink", "#eb459e"],
+  ["Teal", "#1abc9c"],
+  ["Grey", "#95a5a6"],
+];
+
+/** Accepts "5865f2" and "#5865F2", and returns "#5865f2". */
+function cleanColor(value) {
+  const match = /^#?([0-9a-f]{6})$/i.exec(String(value).trim());
+  return match ? `#${match[1].toLowerCase()}` : "";
+}
 
 /** Reads the saved status and presences, if the file exists and is valid. */
 function loadState() {
@@ -105,6 +130,11 @@ function loadState() {
 
     if (["online", "idle", "dnd"].includes(saved.status)) {
       presence.status = saved.status;
+    }
+
+    const color = cleanColor(saved.color || "");
+    if (color) {
+      presence.color = color;
     }
 
     if (Array.isArray(saved.presets) && saved.presets.length) {
@@ -129,7 +159,11 @@ function saveState() {
   try {
     fs.writeFileSync(
       CONFIG.stateFile,
-      JSON.stringify({ status: presence.status, presets: presence.presets }, null, 2),
+      JSON.stringify(
+        { status: presence.status, color: presence.color, presets: presence.presets },
+        null,
+        2,
+      ),
     );
     logState.saveError = "";
   } catch (err) {
@@ -170,7 +204,7 @@ function footer(user) {
 
 /** A public embed with the standard footer. */
 function embedFor(user) {
-  return new EmbedBuilder().setFooter({ text: footer(user) });
+  return new EmbedBuilder().setColor(presence.color).setFooter({ text: footer(user) });
 }
 
 /** The status of the last log write and of the last save, for the health check. */
@@ -340,6 +374,7 @@ function panelEmbed(user) {
         inline: true,
       },
       { name: `Rotating messages (${presence.presets.length})`, value: list },
+      { name: "Color", value: presence.color, inline: true },
     );
 }
 
@@ -357,6 +392,11 @@ function actionsMenu() {
         label: "Change rotating presence",
         description: "Edit the rotating status messages.",
         value: "presence",
+      },
+      {
+        label: "Change embed color",
+        description: "Pick the color of every embed.",
+        value: "color",
       },
     );
 }
@@ -405,6 +445,46 @@ function presenceEmbed(user) {
     );
 }
 
+function colorSelect() {
+  return new StringSelectMenuBuilder()
+    .setCustomId("admin:color")
+    .setPlaceholder("Choose a color")
+    .addOptions(
+      COLOR_CHOICES.map(([name, value]) => ({
+        label: name,
+        value,
+        default: presence.color === value,
+      })),
+    );
+}
+
+function colorButton() {
+  return new ButtonBuilder()
+    .setCustomId("admin:color-custom")
+    .setLabel("Custom color")
+    .setStyle(ButtonStyle.Secondary);
+}
+
+function colorEmbed(user) {
+  return embedFor(user)
+    .setTitle("Change embed color")
+    .setDescription(
+      [
+        `**Now:** ${presence.color}`,
+        "",
+        "Pick a color in the menu, or press **Custom color** and type a hex value such as `#5865f2`.",
+        "This panel deletes itself after 10 seconds without use.",
+      ].join("\n"),
+    );
+}
+
+function colorComponents() {
+  return [
+    new ActionRowBuilder().addComponents(colorSelect()),
+    new ActionRowBuilder().addComponents(colorButton()),
+  ];
+}
+
 function presenceButton() {
   return new ButtonBuilder()
     .setCustomId("admin:presence-open")
@@ -439,7 +519,86 @@ async function handleMenu(interaction) {
       components: [new ActionRowBuilder().addComponents(presenceButton())],
     });
     schedulePanelDelete(await interaction.fetchReply());
+    return;
   }
+
+  if (choice === "color") {
+    await interaction.reply({
+      embeds: [colorEmbed(interaction.user.username)],
+      components: colorComponents(),
+    });
+    schedulePanelDelete(await interaction.fetchReply());
+  }
+}
+
+async function handleColorChoice(interaction) {
+  presence.color = cleanColor(interaction.values[0]) || presence.color;
+  saveState();
+
+  void logAction(
+    interaction.user.username,
+    `Changed the embed color to ${presence.color}`,
+    CODE.CLEAR,
+  );
+
+  await interaction.update({
+    embeds: [colorEmbed(interaction.user.username)],
+    components: colorComponents(),
+  });
+  schedulePanelDelete(interaction.message);
+}
+
+async function handleColorButton(interaction) {
+  // The form can take a moment, so the panel stays while it is open.
+  clearPanelTimer(interaction.message.id);
+
+  const modal = new ModalBuilder()
+    .setCustomId("admin:color-modal")
+    .setTitle("Embed color")
+    .addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId("color")
+          .setLabel("Hex color, for example #5865f2")
+          .setStyle(TextInputStyle.Short)
+          .setValue(presence.color)
+          .setMinLength(6)
+          .setMaxLength(7)
+          .setRequired(true),
+      ),
+    );
+
+  await interaction.showModal(modal);
+}
+
+async function handleColorModal(interaction) {
+  const value = cleanColor(interaction.fields.getTextInputValue("color"));
+
+  if (!value) {
+    await interaction.reply({
+      embeds: [
+        embedFor(interaction.user.username)
+          .setTitle("That is not a color")
+          .setDescription("Type six hex characters, for example `#5865f2`."),
+      ],
+    });
+    return;
+  }
+
+  presence.color = value;
+  saveState();
+
+  void logAction(
+    interaction.user.username,
+    `Changed the embed color to ${presence.color}`,
+    CODE.CLEAR,
+  );
+
+  await interaction.update({
+    embeds: [colorEmbed(interaction.user.username)],
+    components: colorComponents(),
+  });
+  schedulePanelDelete(interaction.message);
 }
 
 async function handleStatusChoice(interaction) {
@@ -553,30 +712,49 @@ async function handlePing(interaction) {
 
 // ---- Member role ------------------------------------------------------------------------
 
-async function giveMemberRole(member) {
+/** The roles of JOIN_ROLES that the member does not have yet. */
+function missingRoles(member) {
+  return JOIN_ROLES.filter((id) => !member.roles.cache.has(id));
+}
+
+/** Gives both member roles at once. */
+async function giveMemberRoles(member) {
+  const missing = missingRoles(member);
+  if (!missing.length) {
+    return;
+  }
+
   try {
-    await member.roles.add(CONFIG.memberRoleId);
-    console.log(`Gave ${CONFIG.memberRoleId} to ${member.user.tag} in ${member.guild.id}`);
-    void logAction("TFH Automation", `Gave the member role to ${member.user.tag}`, CODE.CLEAR);
+    await member.roles.add(missing);
+    console.log(`Gave ${missing.join(", ")} to ${member.user.tag} in ${member.guild.id}`);
+    void logAction(
+      "TFH Automation",
+      `Gave the member roles to ${member.user.tag}`,
+      CODE.CLEAR,
+    );
   } catch (err) {
     console.error(
-      `Could not give ${CONFIG.memberRoleId} to ${member.user.tag} in ${member.guild.id}:`,
+      `Could not give ${missing.join(", ")} to ${member.user.tag} in ${member.guild.id}:`,
       err.message,
     );
 
     // A missing permission is an access problem, any other failure is an error.
     const code = err.code === 50013 ? CODE.DENIED : CODE.ERROR;
-    void logAction("TFH Automation", `Could not give the member role to ${member.user.tag}`, code);
+    void logAction(
+      "TFH Automation",
+      `Could not give the member roles to ${member.user.tag}`,
+      code,
+    );
   }
 }
 
-/** Gives the role after `delay` ms, unless the member already has it. */
-function scheduleMemberRole(member, delay) {
-  if (member.roles.cache.has(CONFIG.memberRoleId)) {
+/** Gives the roles after `delay` ms, unless the member has them all. */
+function scheduleMemberRoles(member, delay) {
+  if (!missingRoles(member).length) {
     return false;
   }
 
-  setTimeout(() => giveMemberRole(member), Math.max(delay, 0));
+  setTimeout(() => giveMemberRoles(member), Math.max(delay, 0));
   return true;
 }
 
@@ -597,12 +775,12 @@ async function catchUpMemberRoles(guild) {
   let scheduled = 0;
 
   for (const member of members.values()) {
-    if (member.user.bot || member.roles.cache.has(CONFIG.memberRoleId)) {
+    if (member.user.bot || !missingRoles(member).length) {
       continue;
     }
 
     const wait = CONFIG.joinWaitMs - (Date.now() - member.joinedTimestamp);
-    if (scheduleMemberRole(member, wait)) {
+    if (scheduleMemberRoles(member, wait)) {
       if (wait <= 0) {
         immediate += 1;
       } else {
@@ -674,10 +852,10 @@ client.once(Events.ClientReady, async (readyClient) => {
     try {
       const { immediate, scheduled } = await catchUpMemberRoles(guild);
       if (immediate) {
-        notes.push(`Gave the member role to ${immediate} member(s)`);
+        notes.push(`Gave the member roles to ${immediate} member(s)`);
       }
       if (scheduled) {
-        notes.push(`Waiting to give the member role to ${scheduled} member(s)`);
+        notes.push(`Waiting to give the member roles to ${scheduled} member(s)`);
       }
     } catch {
       notes.push(`Could not read the members of ${guild.name}`);
@@ -722,6 +900,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
         await handleMenu(interaction);
       } else if (interaction.customId === "admin:status") {
         await handleStatusChoice(interaction);
+      } else if (interaction.customId === "admin:color") {
+        await handleColorChoice(interaction);
       }
       return;
     }
@@ -731,8 +911,18 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
 
+    if (interaction.isButton() && interaction.customId === "admin:color-custom") {
+      await handleColorButton(interaction);
+      return;
+    }
+
     if (interaction.isModalSubmit() && interaction.customId === "admin:presence-modal") {
       await handlePresenceModal(interaction);
+      return;
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId === "admin:color-modal") {
+      await handleColorModal(interaction);
     }
   } catch (err) {
     console.error("Could not handle an interaction:", err.message);
@@ -740,7 +930,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 });
 
 // A new member has no access at first. After the wait, give them the role.
-client.on(Events.GuildMemberAdd, (member) => scheduleMemberRole(member, CONFIG.joinWaitMs));
+client.on(Events.GuildMemberAdd, (member) => scheduleMemberRoles(member, CONFIG.joinWaitMs));
 
 client.on(Events.Error, (err) => console.error("Client error:", err.message));
 
@@ -764,7 +954,7 @@ http
     const log = CONFIG.logUrl
       ? `logging: on, last ok: ${logState.lastOk || "none"}`
       : "logging: off";
-    const saved = `status: ${presence.status}, presences: ${presence.presets.length}, file: ${CONFIG.stateFile}`;
+    const saved = `status: ${presence.status}, presets: ${presence.presets.length}, color: ${presence.color}, file: ${CONFIG.stateFile}`;
     const errors = `log error: ${logState.lastError || "none"}, save error: ${logState.saveError || "none"}`;
     res.end(`${state} | ${log} | ${saved} | ${errors}`);
   })

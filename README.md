@@ -18,10 +18,10 @@ Homedroid Deploy.
 
 ## What the bot does by itself
 
-- A new member waits 3 minutes with no access, then the bot adds the role
-  `1580361242751672470`.
+- A new member waits 3 minutes with no access, then the bot adds both roles:
+  `1580361242751672470` and the access role `1580378286167429250`.
 - After a restart the bot checks the members again, so a member who joined
-  before the restart still gets the role.
+  before the restart still gets the roles.
 - When the bot starts, it sends an embed to the channel `1580366913958187079`
   with the status code and the startup logs.
 
@@ -30,6 +30,10 @@ Homedroid Deploy.
 The role `1580378286167429250` gives a member every normal command, such as
 `/ping`. The admin commands, `/admin` and all its menus, need the
 **Administrator** permission.
+
+Every embed uses one color, blue by default. In `/admin`, choose **Change embed
+color** to pick a named color, or press **Custom color** and type a hex value
+such as `#5865f2`. The color is saved with the other settings.
 
 Everyone else gets an embed that says what is missing, and the try is logged
 with code `404`. Give the role in the server settings; the bot has no other
@@ -56,7 +60,7 @@ Without `LOG_WEBHOOK_URL` the bot still works, but it logs nothing.
 
 ## Saved state
 
-The status and the rotating messages are written to
+The status, the embed color and the rotating messages are written to
 `tfh-automation-state.json` in the home folder, outside the deploy folder, on
 every change. They come back at start, so a restart, a phone reboot and a new
 deploy all keep them.
