@@ -7,10 +7,14 @@
 //   * it is public, never ephemeral (private),
 //   * its footer is "TFH Automation | HH:MM | requested by <user>".
 
+const fs = require("node:fs");
 const http = require("node:http");
+const path = require("node:path");
 const {
   ActionRowBuilder,
   ActivityType,
+  ButtonBuilder,
+  ButtonStyle,
   Client,
   EmbedBuilder,
   Events,
@@ -26,6 +30,8 @@ const {
 const CONFIG = {
   // Role every new member gets after the waiting time.
   memberRoleId: "1580361242751672470",
+  // Role that may use the bot, together with the server administrators.
+  accessRoleId: "1580378286167429250",
   // Channel that gets an embed when the bot starts.
   startupChannelId: "1580366913958187079",
   // How long a new member waits without access.
@@ -38,6 +44,8 @@ const CONFIG = {
   timeZone: "Europe/Helsinki",
   // Google Apps Script web app that appends a row to the LOGS sheet.
   logUrl: process.env.LOG_WEBHOOK_URL || "",
+  // Status and presence are saved here, so they survive a restart.
+  stateFile: path.join(__dirname, "state.json"),
 };
 
 // Status codes of every action. They go in column E of the LOGS sheet.
@@ -55,46 +63,64 @@ const ACTIVITY_NAMES = {
   [ActivityType.Competing]: "Competing",
 };
 
-// The presence the bot rotates through. The panel can change this list.
+const TYPE_BY_NAME = {
+  playing: ActivityType.Playing,
+  watching: ActivityType.Watching,
+  listening: ActivityType.Listening,
+  competing: ActivityType.Competing,
+};
+
+const DEFAULT_PRESETS = [
+  { type: ActivityType.Playing, name: "Transport for Helsinki" },
+  { type: ActivityType.Watching, name: "the HSL network" },
+  { type: ActivityType.Listening, name: "tram announcements" },
+];
+
+// ---- Saved state ------------------------------------------------------------------------
+
 const presence = {
   status: "online",
   rotating: true,
   index: 0,
-  presets: [
-    { type: ActivityType.Playing, name: "Transport for Helsinki" },
-    { type: ActivityType.Watching, name: "the HSL network" },
-    { type: ActivityType.Listening, name: "tram announcements" },
-  ],
+  presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
 };
 
-const commands = [
-  new SlashCommandBuilder().setName("ping").setDescription("Show the bot's latency.").toJSON(),
-  new SlashCommandBuilder()
-    .setName("admin")
-    .setDescription("Open the presence and status panel.")
-    .toJSON(),
-];
+/** Reads the saved status and presences, if the file exists and is valid. */
+function loadState() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(CONFIG.stateFile, "utf8"));
 
-/** Footer of every embed: "TFH Automation | time | requested by". */
-function footer(user) {
-  const time = new Intl.DateTimeFormat("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-    timeZone: CONFIG.timeZone,
-  }).format(new Date());
+    if (["online", "idle", "dnd"].includes(saved.status)) {
+      presence.status = saved.status;
+    }
 
-  return `TFH Automation | ${time} | requested by ${user}`;
+    if (Array.isArray(saved.presets) && saved.presets.length) {
+      presence.presets = saved.presets
+        .filter((p) => p && typeof p.name === "string" && p.name.trim())
+        .map((p) => ({
+          type: Number.isInteger(p.type) && ACTIVITY_NAMES[p.type] ? p.type : ActivityType.Playing,
+          name: p.name.slice(0, 128),
+        }));
+    }
+
+    console.log(`loaded ${presence.presets.length} presence message(s), status ${presence.status}`);
+  } catch (err) {
+    if (err.code !== "ENOENT") {
+      console.error("failed to read the saved state:", err.message);
+    }
+  }
 }
 
-/** A public embed with the standard footer. */
-function embedFor(user) {
-  return new EmbedBuilder().setFooter({ text: footer(user) });
-}
-
-/** Only members with Manage Server may use the panel. */
-function isAdmin(interaction) {
-  return Boolean(interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild));
+/** Writes the status and presences to disk, so a restart keeps them. */
+function saveState() {
+  try {
+    fs.writeFileSync(
+      CONFIG.stateFile,
+      JSON.stringify({ status: presence.status, presets: presence.presets }, null, 2),
+    );
+  } catch (err) {
+    console.error("failed to save the state:", err.message);
+  }
 }
 
 // ---- Logging ----------------------------------------------------------------------------
@@ -115,14 +141,31 @@ function nowStamp() {
   return `${part("day")}.${part("month")}.${part("year")} ${part("hour")}:${part("minute")}`;
 }
 
-/**
- * Adds one row to the LOGS sheet: author, action, timestamp. Logging never
- * stops the bot: a failed write only prints a line in the console.
- */
+/** Footer of every embed: "TFH Automation | time | requested by". */
+function footer(user) {
+  const time = new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: CONFIG.timeZone,
+  }).format(new Date());
+
+  return `TFH Automation | ${time} | requested by ${user}`;
+}
+
+/** A public embed with the standard footer. */
+function embedFor(user) {
+  return new EmbedBuilder().setFooter({ text: footer(user) });
+}
+
 let warnedNoLogUrl = false;
 // Shown by the health check, so a failed log write can be seen from outside.
 const logState = { lastError: "", lastOk: "" };
 
+/**
+ * Adds one row to the LOGS sheet: author, action, timestamp, status.
+ * Logging never stops the bot: a failed write only prints a line.
+ */
 async function logAction(author, action, code = CODE.CLEAR) {
   if (!CONFIG.logUrl) {
     if (!warnedNoLogUrl) {
@@ -144,6 +187,40 @@ async function logAction(author, action, code = CODE.CLEAR) {
     logState.lastError = err.message;
     console.error(`failed to write the log:`, err.message);
   }
+}
+
+// ---- Access -----------------------------------------------------------------------------
+// The member object comes with every Discord interaction, so the role check uses
+// the member's server roles. No separate sign-in is needed for a bot command.
+
+function canUse(interaction) {
+  const member = interaction.member;
+  if (!member) {
+    return false;
+  }
+
+  if (member.permissions?.has(PermissionFlagsBits.Administrator)) {
+    return true;
+  }
+
+  return Boolean(member.roles?.cache?.has(CONFIG.accessRoleId));
+}
+
+/** The public "no access" answer, still an embed with the footer. */
+function denied(interaction) {
+  void logAction(interaction.user.username, "Tried to use the bot without access", CODE.DENIED);
+
+  const embed = embedFor(interaction.user.username)
+    .setTitle("You have no access to TFH Automation")
+    .setDescription(
+      `You need the <@&${CONFIG.accessRoleId}> role, or an administrator must give it to you.`,
+    );
+
+  if (interaction.isRepliable() && !interaction.deferred && !interaction.replied) {
+    return interaction.reply({ embeds: [embed] });
+  }
+
+  return Promise.resolve();
 }
 
 // ---- Presence ---------------------------------------------------------------------------
@@ -179,8 +256,8 @@ function startPresence(client) {
 }
 
 // ---- The /admin panel -------------------------------------------------------------------
-// An embed with one dropdown below it: "More admin actions". One option opens
-// the status list, the other opens the form for the rotating presence.
+// The panel is an embed with one menu. Each choice opens its own embed message,
+// so the panel itself never changes.
 
 function panelEmbed(user) {
   const preset = currentPreset();
@@ -192,7 +269,7 @@ function panelEmbed(user) {
         })
         .join("\n")
         .slice(0, 1024)
-    : "No presences yet. Use **Change rotating presence** in the menu to add lines.";
+    : "No presences yet. Use **Change rotating presence** to add lines.";
 
   return embedFor(user)
     .setTitle("TFH Automation admin")
@@ -207,7 +284,6 @@ function panelEmbed(user) {
     );
 }
 
-/** The only menu of the panel: status and presence actions in one list. */
 function actionsMenu() {
   return new StringSelectMenuBuilder()
     .setCustomId("admin:menu")
@@ -226,7 +302,6 @@ function actionsMenu() {
     );
 }
 
-/** Status choices, shown after "Change bot status". */
 function statusMenu() {
   return new StringSelectMenuBuilder()
     .setCustomId("admin:status")
@@ -238,78 +313,98 @@ function statusMenu() {
     );
 }
 
-function panelReply(interaction, menu = actionsMenu()) {
-  return {
-    embeds: [panelEmbed(interaction.user.username)],
-    components: [new ActionRowBuilder().addComponents(menu)],
-  };
+function presenceLines() {
+  return presence.presets.length
+    ? presence.presets.map((p) => `${ACTIVITY_NAMES[p.type]} ${p.name}`).join("\n").slice(0, 1024)
+    : "No presences yet. Press the button and add one line per message.";
 }
 
-/** The public "no permission" answer, still an embed with the footer. */
-function denied(interaction) {
-  void logAction(
-    interaction.user.username,
-    "Tried to use the admin panel without the Manage Server permission",
-    CODE.DENIED,
-  );
+function statusEmbed(user) {
+  return embedFor(user)
+    .setTitle("Bot status")
+    .setDescription(`Now: **${presence.status}**\nPick a new status in the menu below.`);
+}
 
-  return interaction.reply({
-    embeds: [embedFor(interaction.user.username).setTitle("You need the Manage Server permission.")],
-  });
+function presenceEmbed(user) {
+  return embedFor(user)
+    .setTitle("Rotating presence")
+    .setDescription(`${presenceLines()}\n\nPress **Edit presences** to change the lines.`);
+}
+
+function presenceButton() {
+  return new ButtonBuilder()
+    .setCustomId("admin:presence-open")
+    .setLabel("Edit presences")
+    .setStyle(ButtonStyle.Primary);
 }
 
 async function openPanel(interaction) {
-  if (!isAdmin(interaction)) {
-    await denied(interaction);
-    return;
-  }
-
   void logAction(interaction.user.username, "Opened the admin panel", CODE.CLEAR);
-  await interaction.reply(panelReply(interaction));
+
+  await interaction.reply({
+    embeds: [panelEmbed(interaction.user.username)],
+    components: [new ActionRowBuilder().addComponents(actionsMenu())],
+  });
 }
 
-async function handlePanel(interaction) {
-  if (!isAdmin(interaction)) {
-    await denied(interaction);
+async function handleMenu(interaction) {
+  const choice = interaction.values[0];
+
+  if (choice === "status") {
+    await interaction.reply({
+      embeds: [statusEmbed(interaction.user.username)],
+      components: [new ActionRowBuilder().addComponents(statusMenu())],
+    });
     return;
   }
 
-  if (interaction.customId === "admin:menu" && interaction.values[0] === "status") {
-    await interaction.update(panelReply(interaction, statusMenu()));
-    return;
+  if (choice === "presence") {
+    await interaction.reply({
+      embeds: [presenceEmbed(interaction.user.username)],
+      components: [new ActionRowBuilder().addComponents(presenceButton())],
+    });
   }
+}
 
-  if (interaction.customId === "admin:status") {
-    presence.status = interaction.values[0];
-    showPresence(interaction.client);
-    void logAction(interaction.user.username, `Changed the status to ${presence.status}`, CODE.CLEAR);
-    await interaction.update(panelReply(interaction));
-    return;
-  }
+async function handleStatusChoice(interaction) {
+  presence.status = interaction.values[0];
+  showPresence(interaction.client);
+  saveState();
 
-  if (interaction.customId === "admin:menu" && interaction.values[0] === "presence") {
-    const current = presence.presets
-      .map((p) => `${ACTIVITY_NAMES[p.type]} ${p.name}`)
-      .join("\n")
-      .slice(0, 4000);
+  void logAction(
+    interaction.user.username,
+    `Changed the status to ${presence.status}`,
+    CODE.CLEAR,
+  );
 
-    const modal = new ModalBuilder()
-      .setCustomId("admin:presence-modal")
-      .setTitle("Status messages")
-      .addComponents(
-        new ActionRowBuilder().addComponents(
-          new TextInputBuilder()
-            .setCustomId("lines")
-            .setLabel("One status message per line")
-            .setStyle(TextInputStyle.Paragraph)
-            .setValue(current)
-            .setMaxLength(4000)
-            .setRequired(false),
-        ),
-      );
+  await interaction.update({
+    embeds: [statusEmbed(interaction.user.username)],
+    components: [new ActionRowBuilder().addComponents(statusMenu())],
+  });
+}
 
-    await interaction.showModal(modal);
-  }
+async function handlePresenceButton(interaction) {
+  const current = presence.presets
+    .map((p) => `${ACTIVITY_NAMES[p.type]} ${p.name}`)
+    .join("\n")
+    .slice(0, 4000);
+
+  const modal = new ModalBuilder()
+    .setCustomId("admin:presence-modal")
+    .setTitle("Status messages")
+    .addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId("lines")
+          .setLabel("One status message per line")
+          .setStyle(TextInputStyle.Paragraph)
+          .setValue(current)
+          .setMaxLength(4000)
+          .setRequired(false),
+      ),
+    );
+
+  await interaction.showModal(modal);
 }
 
 /** Turns one line into a presence. "Watching x" sets the type, otherwise Playing. */
@@ -319,23 +414,10 @@ function parsePresence(line) {
     return { type: ActivityType.Playing, name: line.slice(0, 128) };
   }
 
-  return {
-    type: {
-      playing: ActivityType.Playing,
-      watching: ActivityType.Watching,
-      listening: ActivityType.Listening,
-      competing: ActivityType.Competing,
-    }[match[1].toLowerCase()],
-    name: match[2].slice(0, 128),
-  };
+  return { type: TYPE_BY_NAME[match[1].toLowerCase()], name: match[2].slice(0, 128) };
 }
 
 async function handlePresenceModal(interaction) {
-  if (!isAdmin(interaction)) {
-    await denied(interaction);
-    return;
-  }
-
   const lines = interaction.fields
     .getTextInputValue("lines")
     .split("\n")
@@ -347,6 +429,7 @@ async function handlePresenceModal(interaction) {
   presence.presets = lines.map(parsePresence);
   presence.index = 0;
   showPresence(interaction.client);
+  saveState();
 
   void logAction(
     interaction.user.username,
@@ -354,7 +437,35 @@ async function handlePresenceModal(interaction) {
     CODE.CLEAR,
   );
 
-  await interaction.update(panelReply(interaction));
+  await interaction.update({
+    embeds: [presenceEmbed(interaction.user.username)],
+    components: [new ActionRowBuilder().addComponents(presenceButton())],
+  });
+}
+
+async function handlePing(interaction) {
+  const apiStart = Date.now();
+  let api = "failed";
+  try {
+    await interaction.client.user.fetch();
+    api = `${Date.now() - apiStart} ms`;
+  } catch {
+    // Keep "failed".
+  }
+
+  const start = Date.now();
+  await interaction.reply({ embeds: [new EmbedBuilder().setDescription("Pong! 🏓")] });
+  const roundTrip = Date.now() - start;
+
+  // Embed body text is smaller than normal message text, so the result goes in
+  // the title, which is the largest text an embed can show.
+  const embed = embedFor(interaction.user.username).setTitle(
+    `Pong! 🏓 round trip: ${roundTrip} ms · API: ${api}`,
+  );
+
+  await interaction.editReply({ embeds: [embed] });
+
+  void logAction(interaction.user.username, "Ran /ping", CODE.CLEAR);
 }
 
 // ---- Member role ------------------------------------------------------------------------
@@ -407,9 +518,7 @@ async function catchUpMemberRoles(guild) {
       continue;
     }
 
-    const waited = Date.now() - member.joinedTimestamp;
-    const wait = CONFIG.joinWaitMs - waited;
-
+    const wait = CONFIG.joinWaitMs - (Date.now() - member.joinedTimestamp);
     if (scheduleMemberRole(member, wait)) {
       if (wait <= 0) {
         immediate += 1;
@@ -434,7 +543,12 @@ async function announceStartup(client, code, notes) {
   const embed = embedFor("TFH Automation")
     .setTitle("TFH Automation is online")
     .setDescription(
-      `TFH Automation started with status code ${code}\nStartup logs:\n${changes}`,
+      [
+        "TFH Automation started succesfully.",
+        `Status: ${code}`,
+        "Startup logs:",
+        changes,
+      ].join("\n"),
     );
 
   await channel.send({ embeds: [embed] }).catch((err) => {
@@ -443,6 +557,16 @@ async function announceStartup(client, code, notes) {
 }
 
 // ---- Discord client ---------------------------------------------------------------------
+
+const commands = [
+  new SlashCommandBuilder().setName("ping").setDescription("Show the bot's latency.").toJSON(),
+  new SlashCommandBuilder()
+    .setName("admin")
+    .setDescription("Open the presence and status panel.")
+    .toJSON(),
+];
+
+loadState();
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
@@ -488,6 +612,12 @@ client.once(Events.ClientReady, async (readyClient) => {
 
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
+    // Every command and control of the bot needs the access role or an admin.
+    if (!canUse(interaction)) {
+      await denied(interaction);
+      return;
+    }
+
     if (interaction.isChatInputCommand()) {
       if (interaction.commandName === "ping") {
         await handlePing(interaction);
@@ -497,43 +627,27 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
 
-    if (interaction.isModalSubmit() && interaction.customId === "admin:presence-modal") {
-      await handlePresenceModal(interaction);
+    if (interaction.isStringSelectMenu()) {
+      if (interaction.customId === "admin:menu") {
+        await handleMenu(interaction);
+      } else if (interaction.customId === "admin:status") {
+        await handleStatusChoice(interaction);
+      }
       return;
     }
 
-    if (interaction.isStringSelectMenu()) {
-      await handlePanel(interaction);
+    if (interaction.isButton() && interaction.customId === "admin:presence-open") {
+      await handlePresenceButton(interaction);
+      return;
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId === "admin:presence-modal") {
+      await handlePresenceModal(interaction);
     }
   } catch (err) {
     console.error("failed to handle an interaction:", err.message);
   }
 });
-
-async function handlePing(interaction) {
-  const apiStart = Date.now();
-  let api = "failed";
-  try {
-    await interaction.client.user.fetch();
-    api = `${Date.now() - apiStart} ms`;
-  } catch {
-    // Keep "failed".
-  }
-
-  const start = Date.now();
-  await interaction.reply({ embeds: [new EmbedBuilder().setDescription("Pong! 🏓")] });
-  const roundTrip = Date.now() - start;
-
-  // Embed body text is smaller than normal message text, so the result goes in
-  // the title, which is the largest text an embed can show.
-  const embed = embedFor(interaction.user.username).setTitle(
-    `Pong! 🏓 round trip: ${roundTrip} ms · API: ${api}`,
-  );
-
-  await interaction.editReply({ embeds: [embed] });
-
-  void logAction(interaction.user.username, "Ran /ping", CODE.CLEAR);
-}
 
 // A new member has no access at first. After the wait, give them the role.
 client.on(Events.GuildMemberAdd, (member) => scheduleMemberRole(member, CONFIG.joinWaitMs));
@@ -557,7 +671,9 @@ http
   .createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/plain" });
     const state = client.isReady() ? "TFH Automation online" : "starting";
-    const log = CONFIG.logUrl ? `logging: on, last ok: ${logState.lastOk || "none"}` : "logging: off";
+    const log = CONFIG.logUrl
+      ? `logging: on, last ok: ${logState.lastOk || "none"}`
+      : "logging: off";
     res.end(`${state} | ${log} | last error: ${logState.lastError || "none"}`);
   })
   .listen(CONFIG.healthPort, () => console.log(`health check on port ${CONFIG.healthPort}`));

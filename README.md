@@ -6,10 +6,14 @@ Homedroid Deploy.
 ## What it does
 
 - `/ping` — answers with an embed that shows the round trip and the API latency.
-- `/admin` — an embed panel. Under it, one dropdown, **More admin actions**, does
-  both jobs. **Change bot status** shows online, idle and do not disturb.
-  **Change rotating presence** opens a form with one status message per line. It
-  needs **Manage Server**.
+- `/admin` — an embed panel. Under it, one dropdown, **More admin actions**.
+  **Change bot status** opens a second embed with the status choices.
+  **Change rotating presence** opens a second embed with the lines and a button
+  for the form, one status message per line.
+
+Only members with the access role `1580378286167429250`, and administrators, can
+use the bot. Every other member gets an embed that says so, and the attempt is
+logged with code `404`.
 - When a member joins, the member waits 3 minutes with no access, then the bot
   adds the role `1580361242751672470`.
 - After a restart, the bot checks members again and gives the role to the ones
@@ -67,6 +71,13 @@ the writing:
    environment variables.
 
 Without `LOG_WEBHOOK_URL` the bot still works, but it logs nothing.
+
+## Saved state
+
+The status and the rotating presences are written to `state.json` next to
+`index.js` on every change, and read again at start. A restart, or a reboot of
+the phone, keeps them. A new deploy from GitHub starts from the defaults again,
+because the deploy makes a fresh copy of the repository.
 
 ## Discord settings
 
