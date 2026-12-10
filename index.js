@@ -63,6 +63,48 @@ function stateFile() {
 }
 
 // Status codes of every action. They go in column E of the LOGS sheet.
+const DEFAULT_PRESENCE_STATUS = "online";
+
+// The colors a name can stand for. A hex value can also be typed in the panel.
+const COLOR_NAMES = {
+  Blurple: "#5865f2",
+  Blue: "#3498db",
+  Green: "#57f287",
+  Yellow: "#fee75c",
+  Orange: "#e67e22",
+  Red: "#ed4245",
+  Teal: "#1abc9c",
+  Purple: "#9b59b6",
+  Pink: "#eb459e",
+  Grey: "#95a5a6",
+};
+
+// Every embed has a saved color key and a default color name: [key, default].
+const EMBED_ROLES = {
+  Startup: ["embed_color_startup", "Green"],
+  Ping: ["embed_color_ping", "Teal"],
+  "Access Denied": ["embed_color_access_denied", "Red"],
+  "Admin Panel": ["embed_color_admin_panel", "Blurple"],
+  "Bot Status": ["embed_color_bot_status", "Teal"],
+  "Rotating Presence": ["embed_color_presence", "Blue"],
+  "Change Embed Colors": ["embed_color_admin_color_menu", "Blurple"],
+  "Choose Embed Color": ["embed_color_admin_choose_color", "Blurple"],
+  "Embed Colors Updated": ["embed_color_admin_color_result", "Green"],
+  "Invalid Color": ["embed_color_invalid_color", "Orange"],
+  "Command Error": ["embed_color_command_error", "Red"],
+};
+
+// An embed name that uses the colors of another embed.
+const EMBED_TITLE_ROLES = {
+  "TFH Automation is online": "Startup",
+  "TFH Automation admin": "Admin Panel",
+  "Administrators only": "Access Denied",
+  "You have no access to TFH Automation": "Access Denied",
+  "Change bot status": "Bot Status",
+  "Change rotating presence": "Rotating Presence",
+  "That is not a color": "Invalid Color",
+};
+
 // The roles a member gets after the wait.
 const JOIN_ROLES = [CONFIG.memberRoleId, CONFIG.accessRoleId];
 
@@ -96,31 +138,36 @@ const DEFAULT_PRESETS = [
 // ---- Saved state ------------------------------------------------------------------------
 
 const presence = {
-  status: "online",
+  status: DEFAULT_PRESENCE_STATUS,
   rotating: true,
   index: 0,
-  // Color of every embed. The admin panel can change it.
-  color: "#5865f2",
   presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
 };
 
-// Colors the admin panel offers. A custom hex value is also allowed.
-const COLOR_CHOICES = [
-  ["Blue", "#5865f2"],
-  ["Green", "#57f287"],
-  ["Yellow", "#fee75c"],
-  ["Red", "#ed4245"],
-  ["Orange", "#e67e22"],
-  ["Purple", "#9b59b6"],
-  ["Pink", "#eb459e"],
-  ["Teal", "#1abc9c"],
-  ["Grey", "#95a5a6"],
-];
+// Saved colors, by state key. An embed with no key here uses its default color.
+const colors = {};
 
 /** Accepts "5865f2" and "#5865F2", and returns "#5865f2". */
 function cleanColor(value) {
   const match = /^#?([0-9a-f]{6})$/i.exec(String(value).trim());
   return match ? `#${match[1].toLowerCase()}` : "";
+}
+
+/** The name of a saved color, or the hex value when it has no name. */
+function colorName(hex) {
+  const pair = Object.entries(COLOR_NAMES).find(([, value]) => value === hex);
+  return pair ? pair[0] : hex;
+}
+
+/** The color of one embed, by its embed name. */
+function embedColor(name) {
+  const role = EMBED_TITLE_ROLES[name] || name;
+  const entry = EMBED_ROLES[role];
+  if (!entry) {
+    return COLOR_NAMES.Blurple;
+  }
+
+  return colors[entry[0]] || COLOR_NAMES[entry[1]] || COLOR_NAMES.Blurple;
 }
 
 /** Reads the saved status and presences, if the file exists and is valid. */
@@ -132,9 +179,11 @@ function loadState() {
       presence.status = saved.status;
     }
 
-    const color = cleanColor(saved.color || "");
-    if (color) {
-      presence.color = color;
+    for (const [key, value] of Object.entries(saved.colors || {})) {
+      const hex = cleanColor(value);
+      if (key.startsWith("embed_color_") && hex) {
+        colors[key] = hex;
+      }
     }
 
     if (Array.isArray(saved.presets) && saved.presets.length) {
@@ -160,7 +209,7 @@ function saveState() {
     fs.writeFileSync(
       CONFIG.stateFile,
       JSON.stringify(
-        { status: presence.status, color: presence.color, presets: presence.presets },
+        { status: presence.status, colors, presets: presence.presets },
         null,
         2,
       ),
@@ -202,9 +251,9 @@ function footer(user) {
   return `TFH Automation | ${time} | requested by ${user}`;
 }
 
-/** A public embed with the standard footer. */
-function embedFor(user) {
-  return new EmbedBuilder().setColor(presence.color).setFooter({ text: footer(user) });
+/** A public embed with the color of its own role and the standard footer. */
+function embedFor(user, name) {
+  return new EmbedBuilder().setColor(embedColor(name)).setFooter({ text: footer(user) });
 }
 
 /** The status of the last log write and of the last save, for the health check. */
@@ -260,7 +309,7 @@ function canUse(interaction) {
 function denied(interaction) {
   void logAction(interaction.user.username, "Tried to use the bot without access", CODE.DENIED);
 
-  const embed = embedFor(interaction.user.username)
+  const embed = embedFor(interaction.user.username, "Access Denied")
     .setTitle("You have no access to TFH Automation")
     .setDescription(`You need the <@&${CONFIG.accessRoleId}> role to use this command.`);
 
@@ -279,7 +328,7 @@ function adminOnly(interaction) {
     CODE.DENIED,
   );
 
-  const embed = embedFor(interaction.user.username)
+  const embed = embedFor(interaction.user.username, "Access Denied")
     .setTitle("Administrators only")
     .setDescription("The admin panel is for the server administrators.");
 
@@ -363,7 +412,7 @@ function panelEmbed(user) {
         .slice(0, 1024)
     : "No status messages yet. Use **Change rotating presence** to add them.";
 
-  return embedFor(user)
+  return embedFor(user, "Admin Panel")
     .setTitle("TFH Automation admin")
     .setDescription("Choose an action in the menu below.")
     .addFields(
@@ -374,7 +423,11 @@ function panelEmbed(user) {
         inline: true,
       },
       { name: `Rotating messages (${presence.presets.length})`, value: list },
-      { name: "Color", value: presence.color, inline: true },
+      {
+        name: "Embed colors",
+        value: `${Object.keys(colors).length} changed of ${Object.keys(EMBED_ROLES).length}`,
+        inline: true,
+      },
     );
 }
 
@@ -394,9 +447,9 @@ function actionsMenu() {
         value: "presence",
       },
       {
-        label: "Change embed color",
-        description: "Pick the color of every embed.",
-        value: "color",
+        label: "Change embed colors",
+        description: "Set the color of each embed.",
+        value: "colors",
       },
     );
 }
@@ -419,7 +472,7 @@ function presenceLines() {
 }
 
 function statusEmbed(user) {
-  return embedFor(user)
+  return embedFor(user, "Bot Status")
     .setTitle("Change bot status")
     .setDescription(
       [
@@ -432,7 +485,7 @@ function statusEmbed(user) {
 }
 
 function presenceEmbed(user) {
-  return embedFor(user)
+  return embedFor(user, "Rotating Presence")
     .setTitle("Change rotating presence")
     .setDescription(
       [
@@ -445,32 +498,54 @@ function presenceEmbed(user) {
     );
 }
 
-function colorSelect() {
+function embedNames() {
+  return Object.keys(EMBED_ROLES);
+}
+
+function colorListEmbed(user) {
+  const lines = embedNames()
+    .map((name) => {
+      const hex = embedColor(name);
+      return `**${name}** — ${colorName(hex)} \`${hex}\``;
+    })
+    .join("\n");
+
+  return embedFor(user, "Change Embed Colors")
+    .setTitle("Change Embed Colors")
+    .setDescription(
+      [
+        "Every embed has its own color.",
+        "",
+        lines,
+        "",
+        "Pick an embed in the menu below to change its color.",
+        "This panel deletes itself after 10 seconds without use.",
+      ].join("\n"),
+    );
+}
+
+function colorListMenu() {
   return new StringSelectMenuBuilder()
-    .setCustomId("admin:color")
-    .setPlaceholder("Choose a color")
+    .setCustomId("admin:color-role")
+    .setPlaceholder("Choose an embed")
     .addOptions(
-      COLOR_CHOICES.map(([name, value]) => ({
+      embedNames().map((name) => ({
         label: name,
-        value,
-        default: presence.color === value,
+        value: name,
+        description: `Now ${colorName(embedColor(name))}`,
       })),
     );
 }
 
-function colorButton() {
-  return new ButtonBuilder()
-    .setCustomId("admin:color-custom")
-    .setLabel("Custom color")
-    .setStyle(ButtonStyle.Secondary);
-}
+function chooseColorEmbed(user, embedName) {
+  const hex = embedColor(embedName);
 
-function colorEmbed(user) {
-  return embedFor(user)
-    .setTitle("Change embed color")
+  return embedFor(user, "Choose Embed Color")
+    .setTitle("Choose Embed Color")
     .setDescription(
       [
-        `**Now:** ${presence.color}`,
+        `**Embed:** ${embedName}`,
+        `**Now:** ${colorName(hex)} — ${hex}`,
         "",
         "Pick a color in the menu, or press **Custom color** and type a hex value such as `#5865f2`.",
         "This panel deletes itself after 10 seconds without use.",
@@ -478,11 +553,155 @@ function colorEmbed(user) {
     );
 }
 
-function colorComponents() {
+function chooseColorMenu(embedName) {
+  return new StringSelectMenuBuilder()
+    .setCustomId(`admin:color-pick:${embedName}`)
+    .setPlaceholder("Choose a color")
+    .addOptions(
+      Object.entries(COLOR_NAMES).map(([label, value]) => ({
+        label,
+        value,
+        default: embedColor(embedName) === value,
+      })),
+    );
+}
+
+function backButton() {
+  return new ButtonBuilder()
+    .setCustomId("admin:color-back")
+    .setLabel("Back")
+    .setStyle(ButtonStyle.Secondary);
+}
+
+function colorListComponents() {
+  return [new ActionRowBuilder().addComponents(colorListMenu())];
+}
+
+function chooseColorComponents(embedName) {
   return [
-    new ActionRowBuilder().addComponents(colorSelect()),
-    new ActionRowBuilder().addComponents(colorButton()),
+    new ActionRowBuilder().addComponents(chooseColorMenu(embedName)),
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`admin:color-custom:${embedName}`)
+        .setLabel("Custom color")
+        .setStyle(ButtonStyle.Secondary),
+      backButton(),
+    ),
   ];
+}
+
+function updatedEmbed(user, embedName, hex) {
+  return embedFor(user, "Embed Colors Updated")
+    .setTitle("Embed Colors Updated")
+    .setDescription(
+      [
+        `**Embed:** ${embedName}`,
+        `**Color:** ${colorName(hex)} — ${hex}`,
+        "",
+        "Press **Back** to change another embed.",
+      ].join("\n"),
+    );
+}
+
+function invalidColorEmbed(user) {
+  return embedFor(user, "Invalid Color")
+    .setTitle("That is not a color")
+    .setDescription("Type six hex characters, for example `#5865f2`.");
+}
+
+async function openColorList(interaction, update = false) {
+  const embeds = [colorListEmbed(interaction.user.username)];
+  const components = colorListComponents();
+
+  if (update) {
+    await interaction.update({ embeds, components });
+    schedulePanelDelete(interaction.message);
+    return;
+  }
+
+  await interaction.reply({ embeds, components });
+  schedulePanelDelete(await interaction.fetchReply());
+}
+
+async function openChooseColor(interaction, embedName) {
+  if (!EMBED_ROLES[embedName]) {
+    await interaction.reply({ embeds: [invalidColorEmbed(interaction.user.username)] });
+    return;
+  }
+
+  await interaction.update({
+    embeds: [chooseColorEmbed(interaction.user.username, embedName)],
+    components: chooseColorComponents(embedName),
+  });
+  schedulePanelDelete(interaction.message);
+}
+
+/** Saves one color, logs it, and shows the result panel. */
+async function applyEmbedColor(interaction, embedName, hex) {
+  const entry = EMBED_ROLES[embedName];
+  if (!entry) {
+    await interaction.reply({ embeds: [invalidColorEmbed(interaction.user.username)] });
+    return;
+  }
+
+  colors[entry[0]] = hex;
+  saveState();
+
+  void logAction(
+    interaction.user.username,
+    `Changed the color of ${embedName} to ${hex}`,
+    CODE.CLEAR,
+  );
+
+  await interaction.update({
+    embeds: [updatedEmbed(interaction.user.username, embedName, hex)],
+    components: [new ActionRowBuilder().addComponents(backButton())],
+  });
+  schedulePanelDelete(interaction.message);
+}
+
+async function handleColorPick(interaction, embedName) {
+  const hex = cleanColor(interaction.values[0]);
+  if (!hex) {
+    await interaction.reply({ embeds: [invalidColorEmbed(interaction.user.username)] });
+    return;
+  }
+
+  await applyEmbedColor(interaction, embedName, hex);
+}
+
+async function handleColorButton(interaction, embedName) {
+  // The form can take a moment, so the panel stays while it is open.
+  clearPanelTimer(interaction.message.id);
+
+  const modal = new ModalBuilder()
+    .setCustomId(`admin:color-modal:${embedName}`)
+    .setTitle("Embed color")
+    .addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId("color")
+          .setLabel("Hex color, for example #5865f2")
+          .setStyle(TextInputStyle.Short)
+          .setValue(embedColor(embedName))
+          .setMinLength(6)
+          .setMaxLength(7)
+          .setRequired(true),
+      ),
+    );
+
+  await interaction.showModal(modal);
+}
+
+async function handleColorModal(interaction, embedName) {
+  const value = cleanColor(interaction.fields.getTextInputValue("color"));
+
+  if (!value) {
+    await interaction.reply({ embeds: [invalidColorEmbed(interaction.user.username)] });
+    return;
+  }
+
+  await applyEmbedColor(interaction, embedName, value);
 }
 
 function presenceButton() {
@@ -522,83 +741,9 @@ async function handleMenu(interaction) {
     return;
   }
 
-  if (choice === "color") {
-    await interaction.reply({
-      embeds: [colorEmbed(interaction.user.username)],
-      components: colorComponents(),
-    });
-    schedulePanelDelete(await interaction.fetchReply());
+  if (choice === "colors") {
+    await openColorList(interaction);
   }
-}
-
-async function handleColorChoice(interaction) {
-  presence.color = cleanColor(interaction.values[0]) || presence.color;
-  saveState();
-
-  void logAction(
-    interaction.user.username,
-    `Changed the embed color to ${presence.color}`,
-    CODE.CLEAR,
-  );
-
-  await interaction.update({
-    embeds: [colorEmbed(interaction.user.username)],
-    components: colorComponents(),
-  });
-  schedulePanelDelete(interaction.message);
-}
-
-async function handleColorButton(interaction) {
-  // The form can take a moment, so the panel stays while it is open.
-  clearPanelTimer(interaction.message.id);
-
-  const modal = new ModalBuilder()
-    .setCustomId("admin:color-modal")
-    .setTitle("Embed color")
-    .addComponents(
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId("color")
-          .setLabel("Hex color, for example #5865f2")
-          .setStyle(TextInputStyle.Short)
-          .setValue(presence.color)
-          .setMinLength(6)
-          .setMaxLength(7)
-          .setRequired(true),
-      ),
-    );
-
-  await interaction.showModal(modal);
-}
-
-async function handleColorModal(interaction) {
-  const value = cleanColor(interaction.fields.getTextInputValue("color"));
-
-  if (!value) {
-    await interaction.reply({
-      embeds: [
-        embedFor(interaction.user.username)
-          .setTitle("That is not a color")
-          .setDescription("Type six hex characters, for example `#5865f2`."),
-      ],
-    });
-    return;
-  }
-
-  presence.color = value;
-  saveState();
-
-  void logAction(
-    interaction.user.username,
-    `Changed the embed color to ${presence.color}`,
-    CODE.CLEAR,
-  );
-
-  await interaction.update({
-    embeds: [colorEmbed(interaction.user.username)],
-    components: colorComponents(),
-  });
-  schedulePanelDelete(interaction.message);
 }
 
 async function handleStatusChoice(interaction) {
@@ -701,7 +846,7 @@ async function handlePing(interaction) {
 
   // Embed body text is smaller than normal message text, so the result goes in
   // the title, which is the largest text an embed can show.
-  const embed = embedFor(interaction.user.username).setTitle(
+  const embed = embedFor(interaction.user.username, "Ping").setTitle(
     `Pong! 🏓 round trip: ${roundTrip} ms · API: ${api}`,
   );
 
@@ -801,7 +946,7 @@ async function announceStartup(client, code, notes) {
 
   const changes = notes.length ? notes.join("\n") : "No changes.";
 
-  const embed = embedFor("TFH Automation")
+  const embed = embedFor("TFH Automation", "Startup")
     .setTitle("TFH Automation is online")
     .setDescription(
       ["TFH Automation started successfully.", `Status: ${code}`, "Startup logs:", changes].join(
@@ -900,29 +1045,37 @@ client.on(Events.InteractionCreate, async (interaction) => {
         await handleMenu(interaction);
       } else if (interaction.customId === "admin:status") {
         await handleStatusChoice(interaction);
-      } else if (interaction.customId === "admin:color") {
-        await handleColorChoice(interaction);
+      } else if (interaction.customId === "admin:color-role") {
+        await openChooseColor(interaction, interaction.values[0]);
+      } else if (interaction.customId.startsWith("admin:color-pick:")) {
+        await handleColorPick(interaction, interaction.customId.slice("admin:color-pick:".length));
       }
       return;
     }
 
-    if (interaction.isButton() && interaction.customId === "admin:presence-open") {
-      await handlePresenceButton(interaction);
+    if (interaction.isButton()) {
+      if (interaction.customId === "admin:presence-open") {
+        await handlePresenceButton(interaction);
+      } else if (interaction.customId === "admin:color-back") {
+        await openColorList(interaction, true);
+      } else if (interaction.customId.startsWith("admin:color-custom:")) {
+        await handleColorButton(
+          interaction,
+          interaction.customId.slice("admin:color-custom:".length),
+        );
+      }
       return;
     }
 
-    if (interaction.isButton() && interaction.customId === "admin:color-custom") {
-      await handleColorButton(interaction);
-      return;
-    }
-
-    if (interaction.isModalSubmit() && interaction.customId === "admin:presence-modal") {
-      await handlePresenceModal(interaction);
-      return;
-    }
-
-    if (interaction.isModalSubmit() && interaction.customId === "admin:color-modal") {
-      await handleColorModal(interaction);
+    if (interaction.isModalSubmit()) {
+      if (interaction.customId === "admin:presence-modal") {
+        await handlePresenceModal(interaction);
+      } else if (interaction.customId.startsWith("admin:color-modal:")) {
+        await handleColorModal(
+          interaction,
+          interaction.customId.slice("admin:color-modal:".length),
+        );
+      }
     }
   } catch (err) {
     console.error("Could not handle an interaction:", err.message);
@@ -954,7 +1107,8 @@ http
     const log = CONFIG.logUrl
       ? `logging: on, last ok: ${logState.lastOk || "none"}`
       : "logging: off";
-    const saved = `status: ${presence.status}, presets: ${presence.presets.length}, color: ${presence.color}, file: ${CONFIG.stateFile}`;
+    const changed = Object.keys(colors).length;
+    const saved = `status: ${presence.status}, presets: ${presence.presets.length}, colors: ${changed} changed, file: ${CONFIG.stateFile}`;
     const errors = `log error: ${logState.lastError || "none"}, save error: ${logState.saveError || "none"}`;
     res.end(`${state} | ${log} | ${saved} | ${errors}`);
   })

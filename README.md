@@ -31,9 +31,28 @@ The role `1580378286167429250` gives a member every normal command, such as
 `/ping`. The admin commands, `/admin` and all its menus, need the
 **Administrator** permission.
 
-Every embed uses one color, blue by default. In `/admin`, choose **Change embed
-color** to pick a named color, or press **Custom color** and type a hex value
-such as `#5865f2`. The color is saved with the other settings.
+Every embed has its own color. In `/admin`, choose **Change embed colors**. Pick
+the embed, then pick a color from the list, or press **Custom color** and type a
+hex value such as `#5865f2`. **Back** returns to the list of embeds. The colors
+are saved with the other settings and survive a restart.
+
+| Embed | Default color |
+| --- | --- |
+| Startup | Green |
+| Ping | Teal |
+| Access Denied | Red |
+| Admin Panel | Blurple |
+| Bot Status | Teal |
+| Rotating Presence | Blue |
+| Change Embed Colors | Blurple |
+| Choose Embed Color | Blurple |
+| Embed Colors Updated | Green |
+| Invalid Color | Orange |
+| Command Error | Red |
+
+The colors are named: Blurple `#5865f2`, Blue `#3498db`, Green `#57f287`,
+Yellow `#fee75c`, Orange `#e67e22`, Red `#ed4245`, Teal `#1abc9c`, Purple
+`#9b59b6`, Pink `#eb459e` and Grey `#95a5a6`.
 
 Everyone else gets an embed that says what is missing, and the try is logged
 with code `404`. Give the role in the server settings; the bot has no other
@@ -60,7 +79,7 @@ Without `LOG_WEBHOOK_URL` the bot still works, but it logs nothing.
 
 ## Saved state
 
-The status, the embed color and the rotating messages are written to
+The status, the embed colors and the rotating messages are written to
 `tfh-automation-state.json` in the home folder, outside the deploy folder, on
 every change. They come back at start, so a restart, a phone reboot and a new
 deploy all keep them.
