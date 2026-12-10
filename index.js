@@ -130,7 +130,9 @@ function saveState() {
       CONFIG.stateFile,
       JSON.stringify({ status: presence.status, presets: presence.presets }, null, 2),
     );
+    logState.saveError = "";
   } catch (err) {
+    logState.saveError = err.message;
     console.error("failed to save the state:", err.message);
   }
 }
@@ -172,7 +174,7 @@ function embedFor(user) {
 
 let warnedNoLogUrl = false;
 // Shown by the health check, so a failed log write can be seen from outside.
-const logState = { lastError: "", lastOk: "" };
+const logState = { lastError: "", lastOk: "", saveError: "" };
 
 /**
  * Adds one row to the LOGS sheet: author, action, timestamp, status.
@@ -687,7 +689,8 @@ http
       ? `logging: on, last ok: ${logState.lastOk || "none"}`
       : "logging: off";
     const saved = `status: ${presence.status}, presences: ${presence.presets.length}, file: ${CONFIG.stateFile}`;
-    res.end(`${state} | ${log} | ${saved} | last error: ${logState.lastError || "none"}`);
+    const errors = `log error: ${logState.lastError || "none"}, save error: ${logState.saveError || "none"}`;
+    res.end(`${state} | ${log} | ${saved} | ${errors}`);
   })
   .listen(CONFIG.healthPort, () => console.log(`health check on port ${CONFIG.healthPort}`));
 
