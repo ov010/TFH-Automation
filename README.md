@@ -8,6 +8,7 @@ Homedroid Deploy.
 | Command | What it does |
 | --- | --- |
 | `/ping` | Shows the round trip and the API latency in an embed. |
+| `/shift data` | Shows the average speed, the top speed, the distance and a speed chart image. The dashed lines in the chart are the speed limits. |
 | `/admin` | Opens the panel for the bot status and the rotating presence. Administrators only. |
 
 ## Rules for every answer
@@ -40,6 +41,7 @@ are saved with the other settings and survive a restart.
 | --- | --- |
 | Startup | Green |
 | Ping | Teal |
+| Shift Data | Blue |
 | Access Denied | Red |
 | Admin Panel | Blurple |
 | Bot Status | Teal |
@@ -57,6 +59,17 @@ Yellow `#fee75c`, Orange `#e67e22`, Red `#ed4245`, Teal `#1abc9c`, Purple
 Everyone else gets an embed that says what is missing, and the try is logged
 with code `404`. Give the role in the server settings; the bot has no other
 sign in.
+
+## The chart of `/shift data`
+
+The bot draws the chart itself in `chart.js` and sends it as `shift.png`: time on
+the X axis, speed in km/h on the Y axis, a red line with one dot per sample and
+a dashed line at every speed limit (40, 80, 120 and 160 km/h). No image package
+is needed; Node has `zlib`, which writes the PNG.
+
+The samples are now a test run with one sample per second: 0 to 40, coast,
+stop; 0 to 80 to 120 to 40, stop; 0 to 160, stop. The list is `shift.samples` in
+`index.js`, so a live train feed only has to add samples there.
 
 ## Status codes
 

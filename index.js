@@ -27,6 +27,7 @@ const {
   TextInputBuilder,
   TextInputStyle,
 } = require("discord.js");
+const { renderShiftChart } = require("./chart");
 
 const CONFIG = {
   // Role that every new member gets after the waiting time.
@@ -83,6 +84,7 @@ const COLOR_NAMES = {
 const EMBED_ROLES = {
   Startup: ["embed_color_startup", "Green"],
   Ping: ["embed_color_ping", "Teal"],
+  "Shift Data": ["embed_color_shift_data", "Blue"],
   "Access Denied": ["embed_color_access_denied", "Red"],
   "Admin Panel": ["embed_color_admin_panel", "Blurple"],
   "Bot Status": ["embed_color_bot_status", "Teal"],
@@ -855,6 +857,136 @@ async function handlePing(interaction) {
   void logAction(interaction.user.username, "Ran /ping", CODE.CLEAR);
 }
 
+// ---- /shift data ------------------------------------------------------------------------
+
+// The speed limits the chart draws as dashed lines.
+const SPEED_LIMITS = [40, 80, 120, 160];
+
+/**
+ * One test run of a train, in km/h, with one sample per second: start, coast,
+ * stop, then start, 80, 120, 40, stop, then start, 160, stop.
+ */
+function testShiftSamples() {
+  const samples = [];
+  let t = 0;
+
+  const add = (speed) => {
+    samples.push({ t, speed: Math.max(0, Math.round(speed)) });
+    t += 1;
+  };
+
+  const hold = (speed, seconds) => {
+    for (let i = 0; i < seconds; i += 1) {
+      add(speed);
+    }
+  };
+
+  const ramp = (from, to, seconds) => {
+    for (let i = 1; i <= seconds; i += 1) {
+      add(from + ((to - from) * i) / seconds);
+    }
+  };
+
+  // Run one: start, 40, coast, stop.
+  add(0);
+  ramp(0, 40, 8);
+  hold(40, 12);
+  ramp(40, 0, 6);
+  hold(0, 4);
+
+  // Run two: 80, 120, 40, stop.
+  ramp(0, 80, 12);
+  ramp(80, 120, 8);
+  hold(120, 8);
+  ramp(120, 40, 10);
+  hold(40, 5);
+  ramp(40, 0, 6);
+  hold(0, 4);
+
+  // Run three: 160, stop.
+  ramp(0, 160, 24);
+  hold(160, 10);
+  ramp(160, 0, 22);
+  add(0);
+
+  return samples;
+}
+
+// The recorded speed of the shift. The chart reads this list, so a live train
+// feed only has to add samples here.
+const shift = { samples: testShiftSamples() };
+
+/** Average speed, top speed, distance, run time and stops of the samples. */
+function shiftStats(samples) {
+  if (!samples.length) {
+    return { average: 0, peak: 0, distance: 0, duration: 0, stops: 0, count: 0 };
+  }
+
+  // One sample per second, so the sum of the speeds is the distance in km/h·s.
+  const total = samples.reduce((sum, sample) => sum + sample.speed, 0);
+
+  let stops = 0;
+  for (let i = 1; i < samples.length; i += 1) {
+    if (samples[i].speed === 0 && samples[i - 1].speed > 0) {
+      stops += 1;
+    }
+  }
+
+  return {
+    average: total / samples.length,
+    peak: samples.reduce((max, sample) => Math.max(max, sample.speed), 0),
+    distance: total / 3600,
+    duration: samples[samples.length - 1].t,
+    stops,
+    count: samples.length,
+  };
+}
+
+function formatDuration(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  return minutes ? `${minutes} min ${rest} s` : `${rest} s`;
+}
+
+async function handleShiftData(interaction) {
+  await interaction.deferReply();
+
+  const samples = shift.samples;
+  const stats = shiftStats(samples);
+  const png = renderShiftChart(samples, SPEED_LIMITS);
+
+  const embed = embedFor(interaction.user.username, "Shift Data")
+    .setTitle("Shift data")
+    .setDescription(
+      [
+        "The red line is the speed of the train, one dot per second.",
+        "The dashed lines are the speed limits.",
+        "The data is a test run: 0–40, coast, stop; 0–80–120–40, stop; 0–160, stop.",
+      ].join("\n"),
+    )
+    .addFields(
+      { name: "Average speed", value: `${stats.average.toFixed(1)} km/h`, inline: true },
+      { name: "Top speed", value: `${stats.peak} km/h`, inline: true },
+      { name: "Distance", value: `${stats.distance.toFixed(1)} km`, inline: true },
+      { name: "Run time", value: formatDuration(stats.duration), inline: true },
+      { name: "Stops", value: `${stats.stops}`, inline: true },
+      {
+        name: "Speed limits",
+        value: SPEED_LIMITS.map((limit) => `${limit}`).join(" / ") + " km/h",
+        inline: true,
+      },
+      { name: "Samples", value: `${stats.count}, one per second (test data)`, inline: true },
+    )
+    .setImage("attachment://shift.png");
+
+  await interaction.editReply({
+    embeds: [embed],
+    files: [{ attachment: png, name: "shift.png" }],
+  });
+
+  void logAction(interaction.user.username, "Ran /shift data", CODE.CLEAR);
+}
+
 // ---- Member role ------------------------------------------------------------------------
 
 /** The roles of JOIN_ROLES that the member does not have yet. */
@@ -964,6 +1096,13 @@ async function announceStartup(client, code, notes) {
 const commands = [
   new SlashCommandBuilder().setName("ping").setDescription("Show the bot's latency.").toJSON(),
   new SlashCommandBuilder()
+    .setName("shift")
+    .setDescription("Train shift data.")
+    .addSubcommand((sub) =>
+      sub.setName("data").setDescription("Show the average speed and a speed chart."),
+    )
+    .toJSON(),
+  new SlashCommandBuilder()
     .setName("admin")
     .setDescription("Open the status and presence panel.")
     .toJSON(),
@@ -1023,6 +1162,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.isChatInputCommand()) {
       if (interaction.commandName === "ping") {
         await handlePing(interaction);
+      } else if (interaction.commandName === "shift") {
+        if (interaction.options.getSubcommand() === "data") {
+          await handleShiftData(interaction);
+        }
       } else if (interaction.commandName === "admin") {
         // The admin commands are for administrators only.
         if (!isAdmin(interaction)) {
