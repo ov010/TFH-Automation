@@ -916,7 +916,7 @@ http
       : "logging: off";
     const saved = `status: ${presence.status}, presences: ${presence.presets.length}, file: ${CONFIG.stateFile}`;
     const errors = `log error: ${logState.lastError || "none"}, save error: ${logState.saveError || "none"}`;
-    const oauth = `sign in: ${clientId() && CONFIG.clientSecret ? "on" : "off"}`;
+    const oauth = `sign in: ${clientId() && CONFIG.clientSecret ? "on" : "off"} (secret: ${CONFIG.clientSecret ? "yes" : "no"}, client id: ${clientId() ? "yes" : "no"})`;
     res.end(`${state} | ${log} | ${saved} | ${oauth} | ${errors}`);
   })
   .listen(CONFIG.healthPort, () => console.log(`Listening on port ${CONFIG.healthPort}`));
