@@ -74,10 +74,12 @@ Without `LOG_WEBHOOK_URL` the bot still works, but it logs nothing.
 
 ## Saved state
 
-The status and the rotating presences are written to `state.json` next to
-`index.js` on every change, and read again at start. A restart, or a reboot of
-the phone, keeps them. A new deploy from GitHub starts from the defaults again,
-because the deploy makes a fresh copy of the repository.
+The status and the rotating presences are written to `tfh-automation-state.json`
+in the home folder, outside the deploy folder, on every change. They come back
+at start. A restart, a reboot of the phone, and a new deploy all keep them.
+
+The health check tells the full path of the file and what is loaded, for example
+`status: dnd, presences: 2`.
 
 ## Discord settings
 

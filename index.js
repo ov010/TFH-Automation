@@ -9,6 +9,7 @@
 
 const fs = require("node:fs");
 const http = require("node:http");
+const os = require("node:os");
 const path = require("node:path");
 const {
   ActionRowBuilder,
@@ -45,8 +46,19 @@ const CONFIG = {
   // Google Apps Script web app that appends a row to the LOGS sheet.
   logUrl: process.env.LOG_WEBHOOK_URL || "",
   // Status and presence are saved here, so they survive a restart.
-  stateFile: path.join(__dirname, "state.json"),
+  // The home folder is outside the deploy folder, so a new deploy keeps it too.
+  stateFile: stateFile(),
 };
+
+/** Picks a place for the saved state that a new deploy does not replace. */
+function stateFile() {
+  try {
+    fs.accessSync(os.homedir(), fs.constants.W_OK);
+    return path.join(os.homedir(), "tfh-automation-state.json");
+  } catch {
+    return path.join(__dirname, "state.json");
+  }
+}
 
 // Status codes of every action. They go in column E of the LOGS sheet.
 const CODE = {
@@ -674,7 +686,8 @@ http
     const log = CONFIG.logUrl
       ? `logging: on, last ok: ${logState.lastOk || "none"}`
       : "logging: off";
-    res.end(`${state} | ${log} | last error: ${logState.lastError || "none"}`);
+    const saved = `status: ${presence.status}, presences: ${presence.presets.length}, file: ${CONFIG.stateFile}`;
+    res.end(`${state} | ${log} | ${saved} | last error: ${logState.lastError || "none"}`);
   })
   .listen(CONFIG.healthPort, () => console.log(`health check on port ${CONFIG.healthPort}`));
 
