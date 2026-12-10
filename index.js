@@ -112,6 +112,8 @@ function nowStamp() {
  * stops the bot: a failed write only prints a line in the console.
  */
 let warnedNoLogUrl = false;
+// Shown by the health check, so a failed log write can be seen from outside.
+const logState = { lastError: "", lastOk: "" };
 
 async function logAction(author, action) {
   if (!CONFIG.logUrl) {
@@ -128,7 +130,10 @@ async function logAction(author, action) {
       headers: { "content-type": "text/plain;charset=utf-8" },
       body: JSON.stringify({ author, action, timestamp: nowStamp() }),
     });
+    logState.lastOk = nowStamp();
+    logState.lastError = "";
   } catch (err) {
+    logState.lastError = err.message;
     console.error(`failed to write the log:`, err.message);
   }
 }
@@ -499,7 +504,9 @@ client.login(token).catch((err) => {
 http
   .createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/plain" });
-    res.end(client.isReady() ? "TFH Automation online" : "starting");
+    const state = client.isReady() ? "TFH Automation online" : "starting";
+    const log = CONFIG.logUrl ? `logging: on, last ok: ${logState.lastOk || "none"}` : "logging: off";
+    res.end(`${state} | ${log} | last error: ${logState.lastError || "none"}`);
   })
   .listen(CONFIG.healthPort, () => console.log(`health check on port ${CONFIG.healthPort}`));
 
