@@ -77,7 +77,7 @@ DISCORD_TOKEN=... npm start
 | --- | --- |
 | `DISCORD_TOKEN` | The bot login. Always needed. |
 | `LOG_WEBHOOK_URL` | The Google Sheet logs. |
-| `CLIENT_SECRET` | The Discord sign in for `/authorize`. |
+| `CLIENT_SECRET` | Optional. The sign in uses PKCE, so it works without this. |
 | `CLIENT_ID` | Only if the bot cannot read its own application id. |
 | `PUBLIC_URL` | The address Discord returns to. Default `http://192.168.68.50:8099`. |
 
@@ -87,8 +87,8 @@ DISCORD_TOKEN=... npm start
   the bot never sees joins.
 - Give the bot **Manage Roles**, and put its role above the two roles it gives.
 - For `/authorize`, open **OAuth2 → General** and add the redirect
-  `http://192.168.68.50:8099/oauth/callback`. Copy the **Client Secret** into
-  `CLIENT_SECRET`.
+  `http://192.168.68.50:8099/oauth/callback`. A client secret is not needed:
+  the sign in uses PKCE.
 
 ## Deploy
 

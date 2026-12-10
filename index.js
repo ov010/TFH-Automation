@@ -7,6 +7,7 @@
 //   * it is public, never ephemeral (private),
 //   * its footer is "TFH Automation | HH:MM | requested by <user>".
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
@@ -542,7 +543,15 @@ async function handlePing(interaction) {
 
 // ---- /authorize -------------------------------------------------------------------------
 // A member signs in with Discord once. The bot then reads the Discord user and
-// gives that member the access role.
+// gives that member the access role. The flow uses PKCE, so no client secret is
+// needed.
+
+// state -> { userId, verifier, expires }, kept for 10 minutes.
+const pendingSignIns = new Map();
+
+function base64Url(buffer) {
+  return buffer.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
 
 function clientId() {
   return process.env.CLIENT_ID || client.application?.id || "";
@@ -552,13 +561,29 @@ function redirectUri() {
   return `${CONFIG.publicUrl}/oauth/callback`;
 }
 
+/** Makes a sign in link for one member, and remembers how to check it. */
 function authorizeUrl(userId) {
+  // Drop the sign ins that were never finished.
+  for (const [key, value] of pendingSignIns) {
+    if (value.expires < Date.now()) {
+      pendingSignIns.delete(key);
+    }
+  }
+
+  const verifier = base64Url(crypto.randomBytes(32));
+  const challenge = base64Url(crypto.createHash("sha256").update(verifier).digest());
+  const state = base64Url(crypto.randomBytes(16));
+
+  pendingSignIns.set(state, { userId, verifier, expires: Date.now() + 10 * 60 * 1000 });
+
   const params = new URLSearchParams({
     client_id: clientId(),
     response_type: "code",
     scope: "identify",
     redirect_uri: redirectUri(),
-    state: userId,
+    state,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
     prompt: "consent",
   });
 
@@ -566,24 +591,18 @@ function authorizeUrl(userId) {
 }
 
 async function handleAuthorize(interaction) {
-  if (!clientId() || !CONFIG.clientSecret) {
+  if (!clientId()) {
     void logAction(
       interaction.user.username,
-      "Tried /authorize while the sign in is not configured",
+      "Tried /authorize while the application id is not known",
       CODE.WARNING,
     );
 
     await interaction.reply({
       embeds: [
         embedFor(interaction.user.username)
-          .setTitle("Sign in is not set up")
-          .setDescription(
-            [
-              "The bot needs a client secret before this command can work.",
-              "",
-              "Add `CLIENT_SECRET` in the deploy environment variables.",
-            ].join("\n"),
-          ),
+          .setTitle("Sign in is not ready")
+          .setDescription("The bot cannot read its application id yet. Try again in a minute."),
       ],
     });
     return;
@@ -626,20 +645,32 @@ function page(res, status, title, text) {
 async function handleOAuthCallback(res, url) {
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
+  const pending = state ? pendingSignIns.get(state) : null;
 
-  if (!code || !state) {
-    page(res, 400, "Sign in failed", "Discord did not send a sign in code.");
+  if (url.searchParams.get("error")) {
+    page(res, 400, "Sign in cancelled", "Discord did not finish the sign in. Try /authorize again.");
     return;
   }
+
+  if (!code || !state || !pending || pending.expires < Date.now()) {
+    page(res, 400, "Sign in failed", "This link is old. Run /authorize in Discord again.");
+    return;
+  }
+
+  pendingSignIns.delete(state);
 
   try {
     const body = new URLSearchParams({
       client_id: clientId(),
-      client_secret: CONFIG.clientSecret,
       grant_type: "authorization_code",
       code,
       redirect_uri: redirectUri(),
+      code_verifier: pending.verifier,
     });
+
+    if (CONFIG.clientSecret) {
+      body.set("client_secret", CONFIG.clientSecret);
+    }
 
     const tokenResponse = await fetch("https://discord.com/api/oauth2/token", {
       method: "POST",
@@ -663,7 +694,7 @@ async function handleOAuthCallback(res, url) {
 
     const user = await userResponse.json();
 
-    if (user.id !== state) {
+    if (user.id !== pending.userId) {
       throw new Error("the sign in does not belong to the member who asked");
     }
 
@@ -916,7 +947,7 @@ http
       : "logging: off";
     const saved = `status: ${presence.status}, presences: ${presence.presets.length}, file: ${CONFIG.stateFile}`;
     const errors = `log error: ${logState.lastError || "none"}, save error: ${logState.saveError || "none"}`;
-    const oauth = `sign in: ${clientId() && CONFIG.clientSecret ? "on" : "off"} (secret: ${CONFIG.clientSecret ? "yes" : "no"}, client id: ${clientId() ? "yes" : "no"})`;
+    const oauth = `sign in: ${clientId() ? "ready" : "not ready"}`;
     res.end(`${state} | ${log} | ${saved} | ${oauth} | ${errors}`);
   })
   .listen(CONFIG.healthPort, () => console.log(`Listening on port ${CONFIG.healthPort}`));
