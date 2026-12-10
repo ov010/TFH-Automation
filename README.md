@@ -63,13 +63,25 @@ sign in.
 ## The chart of `/shift data`
 
 The bot draws the chart itself in `chart.js` and sends it as `shift.png`: time on
-the X axis, speed in km/h on the Y axis, a red line with one dot per sample and
-a dashed line at every speed limit (40, 80, 120 and 160 km/h). No image package
-is needed; Node has `zlib`, which writes the PNG.
+the X axis, speed in km/h on the Y axis, a smooth red curve with a dot every
+5 seconds, and a dashed line at every speed limit (40, 80, 120 and 160 km/h).
+No image package is needed; Node has `zlib`, which writes the PNG.
+
+The curve is a monotone cubic curve, so it runs without corners and never goes
+past the samples. The picture is drawn three times too large and averaged down,
+which makes the lines smooth.
+
+The marks:
+
+- **Stop**: a dotted grey line and a small square on the time axis, at every
+  place where the train comes to a full stop.
+- **Signal**: a coloured triangle, a faint dashed line and the name of the
+  signal. Green is clear, yellow is caution and red is stop.
 
 The samples are now a test run with one sample per second: 0 to 40, coast,
-stop; 0 to 80 to 120 to 40, stop; 0 to 160, stop. The list is `shift.samples` in
-`index.js`, so a live train feed only has to add samples there.
+stop; 0 to 80 to 120 to 40, stop; 0 to 160, stop. The speed changes are eased,
+like a real train. The list is `shift.samples` in `index.js`, and the signals
+are `shift.signals`, so a live train feed only has to add samples there.
 
 ## Status codes
 

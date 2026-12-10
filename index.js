@@ -881,9 +881,11 @@ function testShiftSamples() {
     }
   };
 
+  // A real train starts and ends a speed change slowly, so the ramp is eased.
   const ramp = (from, to, seconds) => {
     for (let i = 1; i <= seconds; i += 1) {
-      add(from + ((to - from) * i) / seconds);
+      const share = (1 - Math.cos((Math.PI * i) / seconds)) / 2;
+      add(from + (to - from) * share);
     }
   };
 
@@ -912,9 +914,19 @@ function testShiftSamples() {
   return samples;
 }
 
+// The signals of the test run, with the aspect each one shows.
+const testShiftSignals = [
+  { t: 6, name: "S1", state: "clear" },
+  { t: 24, name: "S2", state: "caution" },
+  { t: 40, name: "S3", state: "clear" },
+  { t: 66, name: "S4", state: "caution" },
+  { t: 95, name: "S5", state: "clear" },
+  { t: 128, name: "S6", state: "caution" },
+];
+
 // The recorded speed of the shift. The chart reads this list, so a live train
 // feed only has to add samples here.
-const shift = { samples: testShiftSamples() };
+const shift = { samples: testShiftSamples(), signals: testShiftSignals };
 
 /** Average speed, top speed, distance, run time and stops of the samples. */
 function shiftStats(samples) {
@@ -953,14 +965,21 @@ async function handleShiftData(interaction) {
 
   const samples = shift.samples;
   const stats = shiftStats(samples);
-  const png = renderShiftChart(samples, SPEED_LIMITS);
+  const png = renderShiftChart(samples, { limits: SPEED_LIMITS, signals: shift.signals });
+
+  const aspects = shift.signals.reduce((count, signal) => {
+    const state = signal.state || "clear";
+    count[state] = (count[state] || 0) + 1;
+    return count;
+  }, {});
 
   const embed = embedFor(interaction.user.username, "Shift Data")
     .setTitle("Shift data")
     .setDescription(
       [
-        "The red line is the speed of the train, one dot per second.",
-        "The dashed lines are the speed limits.",
+        "The red curve is the speed of the train, with a dot every 5 seconds.",
+        "The dashed lines are the speed limits. The dotted lines mark the stops.",
+        "The triangles are the signals, in the colour of the aspect they show.",
         "The data is a test run: 0–40, coast, stop; 0–80–120–40, stop; 0–160, stop.",
       ].join("\n"),
     )
@@ -973,6 +992,11 @@ async function handleShiftData(interaction) {
       {
         name: "Speed limits",
         value: SPEED_LIMITS.map((limit) => `${limit}`).join(" / ") + " km/h",
+        inline: true,
+      },
+      {
+        name: "Signals",
+        value: `${shift.signals.length} marked: ${aspects.clear || 0} clear, ${aspects.caution || 0} caution, ${aspects.stop || 0} stop`,
         inline: true,
       },
       { name: "Samples", value: `${stats.count}, one per second (test data)`, inline: true },
