@@ -43,7 +43,11 @@ Homedroid Deploy builds this repository with `npm install` and starts it with
 ## Logs
 
 Every action goes to the Google Sheet, tab **LOGS**: B = author, C = action,
-D = timestamp. The first row used is row 4.
+D = timestamp. The first row used is row 4. Example:
+
+| B | C | D |
+| --- | --- | --- |
+| guru_guru1x | Ran /ping | 10.12.2026 02:15 |
 
 The bot cannot log in to Google, so a small Apps Script app in the sheet does
 the writing:
