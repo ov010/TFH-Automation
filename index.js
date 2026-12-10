@@ -40,6 +40,14 @@ const CONFIG = {
   logUrl: process.env.LOG_WEBHOOK_URL || "",
 };
 
+// Status codes of every action. They go in column E of the LOGS sheet.
+const CODE = {
+  CLEAR: "101",
+  WARNING: "202",
+  ERROR: "303",
+  DENIED: "404",
+};
+
 const ACTIVITY_NAMES = {
   [ActivityType.Playing]: "Playing",
   [ActivityType.Watching]: "Watching",
@@ -115,7 +123,7 @@ let warnedNoLogUrl = false;
 // Shown by the health check, so a failed log write can be seen from outside.
 const logState = { lastError: "", lastOk: "" };
 
-async function logAction(author, action) {
+async function logAction(author, action, code = CODE.CLEAR) {
   if (!CONFIG.logUrl) {
     if (!warnedNoLogUrl) {
       console.warn("LOG_WEBHOOK_URL is not set, so nothing is logged.");
@@ -128,7 +136,7 @@ async function logAction(author, action) {
     await fetch(CONFIG.logUrl, {
       method: "POST",
       headers: { "content-type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ author, action, timestamp: nowStamp() }),
+      body: JSON.stringify({ author, action, timestamp: nowStamp(), status: code }),
     });
     logState.lastOk = nowStamp();
     logState.lastError = "";
@@ -239,6 +247,12 @@ function panelReply(interaction, menu = actionsMenu()) {
 
 /** The public "no permission" answer, still an embed with the footer. */
 function denied(interaction) {
+  void logAction(
+    interaction.user.username,
+    "Tried to use the admin panel without the Manage Server permission",
+    CODE.DENIED,
+  );
+
   return interaction.reply({
     embeds: [embedFor(interaction.user.username).setTitle("You need the Manage Server permission.")],
   });
@@ -250,7 +264,7 @@ async function openPanel(interaction) {
     return;
   }
 
-  void logAction(interaction.user.username, "Opened the admin panel");
+  void logAction(interaction.user.username, "Opened the admin panel", CODE.CLEAR);
   await interaction.reply(panelReply(interaction));
 }
 
@@ -268,7 +282,7 @@ async function handlePanel(interaction) {
   if (interaction.customId === "admin:status") {
     presence.status = interaction.values[0];
     showPresence(interaction.client);
-    void logAction(interaction.user.username, `Changed the status to ${presence.status}`);
+    void logAction(interaction.user.username, `Changed the status to ${presence.status}`, CODE.CLEAR);
     await interaction.update(panelReply(interaction));
     return;
   }
@@ -337,6 +351,7 @@ async function handlePresenceModal(interaction) {
   void logAction(
     interaction.user.username,
     `Changed the rotating presence from ${before} to ${presence.presets.length} entries`,
+    CODE.CLEAR,
   );
 
   await interaction.update(panelReply(interaction));
@@ -348,22 +363,27 @@ async function giveMemberRole(member) {
   try {
     await member.roles.add(CONFIG.memberRoleId);
     console.log(`gave ${CONFIG.memberRoleId} to ${member.user.tag} in ${member.guild.id}`);
-    void logAction("TFH Automation", `Gave the member role to ${member.user.tag}`);
+    void logAction("TFH Automation", `Gave the member role to ${member.user.tag}`, CODE.CLEAR);
   } catch (err) {
     console.error(
       `failed to give ${CONFIG.memberRoleId} to ${member.user.tag} in ${member.guild.id}:`,
       err.message,
     );
+
+    // A missing permission is an access problem, any other failure is an error.
+    const code = err.code === 50013 ? CODE.DENIED : CODE.ERROR;
+    void logAction("TFH Automation", `Could not give the member role to ${member.user.tag}`, code);
   }
 }
 
 /** Gives the role after `delay` ms, unless the member already has it. */
 function scheduleMemberRole(member, delay) {
   if (member.roles.cache.has(CONFIG.memberRoleId)) {
-    return;
+    return false;
   }
 
   setTimeout(() => giveMemberRole(member), Math.max(delay, 0));
+  return true;
 }
 
 /**
@@ -376,8 +396,11 @@ async function catchUpMemberRoles(guild) {
     members = await guild.members.fetch();
   } catch (err) {
     console.error(`failed to fetch members of ${guild.id}:`, err.message);
-    return;
+    throw err;
   }
+
+  let immediate = 0;
+  let scheduled = 0;
 
   for (const member of members.values()) {
     if (member.user.bot || member.roles.cache.has(CONFIG.memberRoleId)) {
@@ -385,22 +408,34 @@ async function catchUpMemberRoles(guild) {
     }
 
     const waited = Date.now() - member.joinedTimestamp;
-    scheduleMemberRole(member, CONFIG.joinWaitMs - waited);
+    const wait = CONFIG.joinWaitMs - waited;
+
+    if (scheduleMemberRole(member, wait)) {
+      if (wait <= 0) {
+        immediate += 1;
+      } else {
+        scheduled += 1;
+      }
+    }
   }
+
+  return { immediate, scheduled };
 }
 
-async function announceStartup(client) {
+async function announceStartup(client, code, notes) {
   const channel = await client.channels.fetch(CONFIG.startupChannelId).catch(() => null);
   if (!channel || !channel.isTextBased()) {
     console.error(`startup channel ${CONFIG.startupChannelId} is not reachable`);
     return;
   }
 
+  const changes = notes.length ? notes.join("\n") : "No changes.";
+
   const embed = embedFor("TFH Automation")
     .setTitle("TFH Automation is online")
-    .setDescription(`Bot **${client.user.username}** started and is ready to use.`);
-
-  void logAction("TFH Automation", "Bot started");
+    .setDescription(
+      `TFH Automation started with status code ${code}\nStartup logs:\n${changes}`,
+    );
 
   await channel.send({ embeds: [embed] }).catch((err) => {
     console.error("failed to send the startup embed:", err.message);
@@ -418,20 +453,37 @@ client.once(Events.ClientReady, async (readyClient) => {
 
   startPresence(readyClient);
 
+  const notes = [`${presence.presets.length} rotating presence message(s) loaded`];
+  let code = CODE.CLEAR;
+
   for (const [guildId, guild] of readyClient.guilds.cache) {
     try {
       await guild.commands.set(commands);
       console.log(`registered ${commands.length} slash command(s) in ${guildId}`);
+      notes.push(`Registered ${commands.length} slash commands in ${guild.name}`);
     } catch (err) {
       console.error(`failed to register slash commands in ${guildId}:`, err.message);
+      notes.push(`Could not register the slash commands in ${guild.name}`);
+      code = CODE.WARNING;
     }
 
-    catchUpMemberRoles(guild).catch((err) =>
-      console.error(`failed to catch up member roles in ${guildId}:`, err.message),
-    );
+    try {
+      const { immediate, scheduled } = await catchUpMemberRoles(guild);
+      if (immediate) {
+        notes.push(`Gave the member role to ${immediate} member(s)`);
+      }
+      if (scheduled) {
+        notes.push(`Waiting to give the member role to ${scheduled} member(s)`);
+      }
+    } catch (err) {
+      console.error(`failed to catch up member roles in ${guildId}:`, err.message);
+      notes.push(`Could not read the members of ${guild.name}`);
+      code = CODE.WARNING;
+    }
   }
 
-  await announceStartup(readyClient);
+  await announceStartup(readyClient, code, notes);
+  void logAction("TFH Automation", "Bot started", code);
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -480,7 +532,7 @@ async function handlePing(interaction) {
 
   await interaction.editReply({ embeds: [embed] });
 
-  void logAction(interaction.user.username, "Ran /ping");
+  void logAction(interaction.user.username, "Ran /ping", CODE.CLEAR);
 }
 
 // A new member has no access at first. After the wait, give them the role.

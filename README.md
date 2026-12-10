@@ -43,11 +43,19 @@ Homedroid Deploy builds this repository with `npm install` and starts it with
 ## Logs
 
 Every action goes to the Google Sheet, tab **LOGS**: B = author, C = action,
-D = timestamp. The first row used is row 4. Example:
+D = timestamp, E = status code. The first row used is row 4. Example:
 
-| B | C | D |
-| --- | --- | --- |
-| guru_guru1x | Ran /ping | 10.12.2026 02:15 |
+| B | C | D | E |
+| --- | --- | --- | --- |
+| guru_guru1x | Ran /ping | 10.12.2026 02:15 | 101 |
+
+Status codes:
+
+- `101` clear: the action worked.
+- `202` warning: something needs a look, for example a failed command
+  registration or a failed member read.
+- `303` error: an action failed.
+- `404` access denied: the member had no right, or the bot had no permission.
 
 The bot cannot log in to Google, so a small Apps Script app in the sheet does
 the writing:
