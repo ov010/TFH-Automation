@@ -5,11 +5,11 @@
 //
 // Status codes: 101 clear, 202 warning, 303 error, 404 access denied.
 //
-// Deploy it once, and again after an edit:
+// Deploy it once, and again after every edit:
 //   1. Open the sheet, then Extensions > Apps Script.
-//   2. Replace the code with this file and save.
+//   2. Replace the code with this file and save it.
 //   3. Deploy > Manage deployments > pencil icon.
-//   4. Version: New version. Execute as: Me. Who has access: Anyone.
+//   4. Choose Version: New version. Execute as: Me. Who has access: Anyone.
 //   5. Deploy, copy the web app URL, and set it in the bot as LOG_WEBHOOK_URL.
 
 const SHEET_NAME = "LOGS";

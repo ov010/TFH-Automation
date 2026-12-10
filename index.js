@@ -29,25 +29,29 @@ const {
 } = require("discord.js");
 
 const CONFIG = {
-  // Role every new member gets after the waiting time.
+  // Role that every new member gets after the waiting time.
   memberRoleId: "1580361242751672470",
   // Role that may use the bot, together with the server administrators.
   accessRoleId: "1580378286167429250",
-  // Channel that gets an embed when the bot starts.
+  // Channel that receives the startup embed.
   startupChannelId: "1580366913958187079",
   // How long a new member waits without access.
   joinWaitMs: 3 * 60 * 1000,
   // How often the rotating presence changes.
   presenceIntervalMs: 30 * 1000,
+  // How long an admin sub panel stays before it deletes itself.
+  panelLifetimeMs: 10 * 1000,
   // Homedroid Deploy gives $PORT and expects the app to listen on it.
   healthPort: Number(process.env.PORT) || 8080,
-  // The app runs with a UTC clock, so the footer time names the zone itself.
+  // The app runs on a UTC clock, so the footer names its own time zone.
   timeZone: "Europe/Helsinki",
   // Google Apps Script web app that appends a row to the LOGS sheet.
   logUrl: process.env.LOG_WEBHOOK_URL || "",
   // Status and presence are saved here, so they survive a restart.
-  // The home folder is outside the deploy folder, so a new deploy keeps it too.
   stateFile: stateFile(),
+  // Address that Discord returns to after the OAuth sign in.
+  publicUrl: (process.env.PUBLIC_URL || "http://192.168.68.50:8099").replace(/\/$/, ""),
+  clientSecret: process.env.CLIENT_SECRET || "",
 };
 
 /** Picks a place for the saved state that a new deploy does not replace. */
@@ -118,7 +122,7 @@ function loadState() {
     console.log(`loaded ${presence.presets.length} presence message(s), status ${presence.status}`);
   } catch (err) {
     if (err.code !== "ENOENT") {
-      console.error("failed to read the saved state:", err.message);
+      console.error("Could not read the saved state:", err.message);
     }
   }
 }
@@ -133,7 +137,7 @@ function saveState() {
     logState.saveError = "";
   } catch (err) {
     logState.saveError = err.message;
-    console.error("failed to save the state:", err.message);
+    console.error("Could not save the state:", err.message);
   }
 }
 
@@ -172,9 +176,9 @@ function embedFor(user) {
   return new EmbedBuilder().setFooter({ text: footer(user) });
 }
 
-let warnedNoLogUrl = false;
-// Shown by the health check, so a failed log write can be seen from outside.
+/** The status of the last log write and of the last save, for the health check. */
 const logState = { lastError: "", lastOk: "", saveError: "" };
+let warnedNoLogUrl = false;
 
 /**
  * Adds one row to the LOGS sheet: author, action, timestamp, status.
@@ -199,13 +203,13 @@ async function logAction(author, action, code = CODE.CLEAR) {
     logState.lastError = "";
   } catch (err) {
     logState.lastError = err.message;
-    console.error(`failed to write the log:`, err.message);
+    console.error("Could not write the log:", err.message);
   }
 }
 
 // ---- Access -----------------------------------------------------------------------------
-// The member object comes with every Discord interaction, so the role check uses
-// the member's server roles. No separate sign-in is needed for a bot command.
+// Discord sends the member and their roles with every interaction, so the check
+// always uses the roles the member has at that moment.
 
 function canUse(interaction) {
   const member = interaction.member;
@@ -227,14 +231,18 @@ function denied(interaction) {
   const embed = embedFor(interaction.user.username)
     .setTitle("You have no access to TFH Automation")
     .setDescription(
-      `You need the <@&${CONFIG.accessRoleId}> role, or an administrator must give it to you.`,
+      [
+        `You need the <@&${CONFIG.accessRoleId}> role.`,
+        "",
+        "Run `/authorize` to give it to yourself, or ask an administrator.",
+      ].join("\n"),
     );
 
-  if (interaction.isRepliable() && !interaction.deferred && !interaction.replied) {
-    return interaction.reply({ embeds: [embed] });
+  if (!interaction.isRepliable() || interaction.deferred || interaction.replied) {
+    return Promise.resolve();
   }
 
-  return Promise.resolve();
+  return interaction.reply({ embeds: [embed] });
 }
 
 // ---- Presence ---------------------------------------------------------------------------
@@ -269,9 +277,34 @@ function startPresence(client) {
   }, CONFIG.presenceIntervalMs);
 }
 
-// ---- The /admin panel -------------------------------------------------------------------
-// The panel is an embed with one menu. Each choice opens its own embed message,
-// so the panel itself never changes.
+// ---- Admin panels -----------------------------------------------------------------------
+// The main panel stays. Every sub panel deletes itself after 10 seconds without
+// use, and each use starts the wait again.
+
+const panelTimers = new Map();
+
+function clearPanelTimer(messageId) {
+  const timer = panelTimers.get(messageId);
+  if (timer) {
+    clearTimeout(timer);
+    panelTimers.delete(messageId);
+  }
+}
+
+function schedulePanelDelete(message) {
+  if (!message) {
+    return;
+  }
+
+  clearPanelTimer(message.id);
+
+  const timer = setTimeout(() => {
+    panelTimers.delete(message.id);
+    message.delete().catch(() => {});
+  }, CONFIG.panelLifetimeMs);
+
+  panelTimers.set(message.id, timer);
+}
 
 function panelEmbed(user) {
   const preset = currentPreset();
@@ -283,18 +316,19 @@ function panelEmbed(user) {
         })
         .join("\n")
         .slice(0, 1024)
-    : "No presences yet. Use **Change rotating presence** to add lines.";
+    : "No status messages yet. Use **Change rotating presence** to add them.";
 
   return embedFor(user)
     .setTitle("TFH Automation admin")
+    .setDescription("Choose an action in the menu below.")
     .addFields(
       { name: "Status", value: presence.status, inline: true },
       {
         name: "Showing now",
-        value: preset ? `${ACTIVITY_NAMES[preset.type]} ${preset.name}` : "nothing",
+        value: preset ? `${ACTIVITY_NAMES[preset.type]} ${preset.name}` : "Nothing",
         inline: true,
       },
-      { name: `Presences (${presence.presets.length})`, value: list },
+      { name: `Rotating messages (${presence.presets.length})`, value: list },
     );
 }
 
@@ -310,7 +344,7 @@ function actionsMenu() {
       },
       {
         label: "Change rotating presence",
-        description: "Edit the bot's rotating status messages.",
+        description: "Edit the rotating status messages.",
         value: "presence",
       },
     );
@@ -330,25 +364,40 @@ function statusMenu() {
 function presenceLines() {
   return presence.presets.length
     ? presence.presets.map((p) => `${ACTIVITY_NAMES[p.type]} ${p.name}`).join("\n").slice(0, 1024)
-    : "No presences yet. Press the button and add one line per message.";
+    : "No status messages yet.";
 }
 
 function statusEmbed(user) {
   return embedFor(user)
-    .setTitle("Bot status")
-    .setDescription(`Now: **${presence.status}**\nPick a new status in the menu below.`);
+    .setTitle("Change bot status")
+    .setDescription(
+      [
+        `**Now:** ${presence.status}`,
+        "",
+        "Pick a status in the menu below.",
+        "This panel deletes itself after 10 seconds without use.",
+      ].join("\n"),
+    );
 }
 
 function presenceEmbed(user) {
   return embedFor(user)
-    .setTitle("Rotating presence")
-    .setDescription(`${presenceLines()}\n\nPress **Edit presences** to change the lines.`);
+    .setTitle("Change rotating presence")
+    .setDescription(
+      [
+        "**Current status messages:**",
+        presenceLines(),
+        "",
+        "Press **Edit** to change the lines, one message per line.",
+        "This panel deletes itself after 10 seconds without use.",
+      ].join("\n"),
+    );
 }
 
 function presenceButton() {
   return new ButtonBuilder()
     .setCustomId("admin:presence-open")
-    .setLabel("Edit presences")
+    .setLabel("Edit")
     .setStyle(ButtonStyle.Primary);
 }
 
@@ -369,6 +418,7 @@ async function handleMenu(interaction) {
       embeds: [statusEmbed(interaction.user.username)],
       components: [new ActionRowBuilder().addComponents(statusMenu())],
     });
+    schedulePanelDelete(await interaction.fetchReply());
     return;
   }
 
@@ -377,6 +427,7 @@ async function handleMenu(interaction) {
       embeds: [presenceEmbed(interaction.user.username)],
       components: [new ActionRowBuilder().addComponents(presenceButton())],
     });
+    schedulePanelDelete(await interaction.fetchReply());
   }
 }
 
@@ -395,9 +446,13 @@ async function handleStatusChoice(interaction) {
     embeds: [statusEmbed(interaction.user.username)],
     components: [new ActionRowBuilder().addComponents(statusMenu())],
   });
+  schedulePanelDelete(interaction.message);
 }
 
 async function handlePresenceButton(interaction) {
+  // The form can take a moment, so the panel stays while it is open.
+  clearPanelTimer(interaction.message.id);
+
   const current = presence.presets
     .map((p) => `${ACTIVITY_NAMES[p.type]} ${p.name}`)
     .join("\n")
@@ -405,7 +460,7 @@ async function handlePresenceButton(interaction) {
 
   const modal = new ModalBuilder()
     .setCustomId("admin:presence-modal")
-    .setTitle("Status messages")
+    .setTitle("Rotating presence")
     .addComponents(
       new ActionRowBuilder().addComponents(
         new TextInputBuilder()
@@ -447,7 +502,7 @@ async function handlePresenceModal(interaction) {
 
   void logAction(
     interaction.user.username,
-    `Changed the rotating presence from ${before} to ${presence.presets.length} entries`,
+    `Changed the rotating presence from ${before} to ${presence.presets.length} message(s)`,
     CODE.CLEAR,
   );
 
@@ -455,7 +510,10 @@ async function handlePresenceModal(interaction) {
     embeds: [presenceEmbed(interaction.user.username)],
     components: [new ActionRowBuilder().addComponents(presenceButton())],
   });
+  schedulePanelDelete(interaction.message);
 }
+
+// ---- /ping ------------------------------------------------------------------------------
 
 async function handlePing(interaction) {
   const apiStart = Date.now();
@@ -482,16 +540,169 @@ async function handlePing(interaction) {
   void logAction(interaction.user.username, "Ran /ping", CODE.CLEAR);
 }
 
+// ---- /authorize -------------------------------------------------------------------------
+// A member signs in with Discord once. The bot then reads the Discord user and
+// gives that member the access role.
+
+function clientId() {
+  return process.env.CLIENT_ID || client.application?.id || "";
+}
+
+function redirectUri() {
+  return `${CONFIG.publicUrl}/oauth/callback`;
+}
+
+function authorizeUrl(userId) {
+  const params = new URLSearchParams({
+    client_id: clientId(),
+    response_type: "code",
+    scope: "identify",
+    redirect_uri: redirectUri(),
+    state: userId,
+    prompt: "consent",
+  });
+
+  return `https://discord.com/oauth2/authorize?${params.toString()}`;
+}
+
+async function handleAuthorize(interaction) {
+  if (!clientId() || !CONFIG.clientSecret) {
+    void logAction(
+      interaction.user.username,
+      "Tried /authorize while the sign in is not configured",
+      CODE.WARNING,
+    );
+
+    await interaction.reply({
+      embeds: [
+        embedFor(interaction.user.username)
+          .setTitle("Sign in is not set up")
+          .setDescription(
+            [
+              "The bot needs a client secret before this command can work.",
+              "",
+              "Add `CLIENT_SECRET` in the deploy environment variables.",
+            ].join("\n"),
+          ),
+      ],
+    });
+    return;
+  }
+
+  const button = new ButtonBuilder()
+    .setLabel("Sign in with Discord")
+    .setStyle(ButtonStyle.Link)
+    .setURL(authorizeUrl(interaction.user.id));
+
+  await interaction.reply({
+    embeds: [
+      embedFor(interaction.user.username)
+        .setTitle("Authorize TFH Automation")
+        .setDescription(
+          [
+            "Press the button and sign in with your Discord account.",
+            "The bot then gives you the access role.",
+          ].join("\n"),
+        ),
+    ],
+    components: [new ActionRowBuilder().addComponents(button)],
+  });
+}
+
+/** Answers the browser after Discord sends the member back. */
+function page(res, status, title, text) {
+  res.writeHead(status, { "content-type": "text/html; charset=utf-8" });
+  res.end(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+      `<title>${title}</title>` +
+      `<style>body{font-family:system-ui,sans-serif;background:#1e1f22;color:#e6e6e6;` +
+      `display:grid;place-items:center;height:100vh;margin:0}` +
+      `div{background:#2b2d31;padding:32px 40px;border-radius:12px;max-width:520px}` +
+      `h1{font-size:20px;margin:0 0 12px}p{line-height:1.5;color:#b5bac1;margin:0}</style>` +
+      `</head><body><div><h1>${title}</h1><p>${text}</p></div></body></html>`,
+  );
+}
+
+async function handleOAuthCallback(res, url) {
+  const code = url.searchParams.get("code");
+  const state = url.searchParams.get("state");
+
+  if (!code || !state) {
+    page(res, 400, "Sign in failed", "Discord did not send a sign in code.");
+    return;
+  }
+
+  try {
+    const body = new URLSearchParams({
+      client_id: clientId(),
+      client_secret: CONFIG.clientSecret,
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: redirectUri(),
+    });
+
+    const tokenResponse = await fetch("https://discord.com/api/oauth2/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body,
+    });
+
+    if (!tokenResponse.ok) {
+      throw new Error(`token request failed with ${tokenResponse.status}`);
+    }
+
+    const { access_token: accessToken } = await tokenResponse.json();
+
+    const userResponse = await fetch("https://discord.com/api/users/@me", {
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+
+    if (!userResponse.ok) {
+      throw new Error(`user request failed with ${userResponse.status}`);
+    }
+
+    const user = await userResponse.json();
+
+    if (user.id !== state) {
+      throw new Error("the sign in does not belong to the member who asked");
+    }
+
+    let given = false;
+    for (const guild of client.guilds.cache.values()) {
+      const member = await guild.members.fetch(user.id).catch(() => null);
+      if (!member) {
+        continue;
+      }
+
+      await member.roles.add(CONFIG.accessRoleId);
+      given = true;
+    }
+
+    if (!given) {
+      page(res, 200, "Not in the server", "Join the Transport For Helsinki server first, then try again.");
+      void logAction(user.username, "Tried to authorize without being in the server", CODE.DENIED);
+      return;
+    }
+
+    void logAction(user.username, "Authorized with Discord and got the access role", CODE.CLEAR);
+    page(res, 200, "You are authorized", "You can go back to Discord and use the bot.");
+  } catch (err) {
+    console.error("Sign in failed:", err.message);
+    void logAction("TFH Automation", `A sign in failed: ${err.message}`, CODE.ERROR);
+    page(res, 500, "Sign in failed", "Please try again from Discord with /authorize.");
+  }
+}
+
 // ---- Member role ------------------------------------------------------------------------
 
 async function giveMemberRole(member) {
   try {
     await member.roles.add(CONFIG.memberRoleId);
-    console.log(`gave ${CONFIG.memberRoleId} to ${member.user.tag} in ${member.guild.id}`);
+    console.log(`Gave ${CONFIG.memberRoleId} to ${member.user.tag} in ${member.guild.id}`);
     void logAction("TFH Automation", `Gave the member role to ${member.user.tag}`, CODE.CLEAR);
   } catch (err) {
     console.error(
-      `failed to give ${CONFIG.memberRoleId} to ${member.user.tag} in ${member.guild.id}:`,
+      `Could not give ${CONFIG.memberRoleId} to ${member.user.tag} in ${member.guild.id}:`,
       err.message,
     );
 
@@ -520,7 +731,7 @@ async function catchUpMemberRoles(guild) {
   try {
     members = await guild.members.fetch();
   } catch (err) {
-    console.error(`failed to fetch members of ${guild.id}:`, err.message);
+    console.error(`Could not read the members of ${guild.id}:`, err.message);
     throw err;
   }
 
@@ -548,7 +759,7 @@ async function catchUpMemberRoles(guild) {
 async function announceStartup(client, code, notes) {
   const channel = await client.channels.fetch(CONFIG.startupChannelId).catch(() => null);
   if (!channel || !channel.isTextBased()) {
-    console.error(`startup channel ${CONFIG.startupChannelId} is not reachable`);
+    console.error(`The startup channel ${CONFIG.startupChannelId} is not reachable.`);
     return;
   }
 
@@ -557,16 +768,13 @@ async function announceStartup(client, code, notes) {
   const embed = embedFor("TFH Automation")
     .setTitle("TFH Automation is online")
     .setDescription(
-      [
-        "TFH Automation started succesfully.",
-        `Status: ${code}`,
-        "Startup logs:",
-        changes,
-      ].join("\n"),
+      ["TFH Automation started successfully.", `Status: ${code}`, "Startup logs:", changes].join(
+        "\n",
+      ),
     );
 
   await channel.send({ embeds: [embed] }).catch((err) => {
-    console.error("failed to send the startup embed:", err.message);
+    console.error("Could not send the startup embed:", err.message);
   });
 }
 
@@ -576,7 +784,11 @@ const commands = [
   new SlashCommandBuilder().setName("ping").setDescription("Show the bot's latency.").toJSON(),
   new SlashCommandBuilder()
     .setName("admin")
-    .setDescription("Open the presence and status panel.")
+    .setDescription("Open the status and presence panel.")
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("authorize")
+    .setDescription("Sign in with Discord and get access to the bot.")
     .toJSON(),
 ];
 
@@ -591,16 +803,16 @@ client.once(Events.ClientReady, async (readyClient) => {
 
   startPresence(readyClient);
 
-  const notes = [`${presence.presets.length} rotating presence message(s) loaded`];
+  const notes = [`${presence.presets.length} rotating status message(s) loaded`];
   let code = CODE.CLEAR;
 
   for (const [guildId, guild] of readyClient.guilds.cache) {
     try {
       await guild.commands.set(commands);
-      console.log(`registered ${commands.length} slash command(s) in ${guildId}`);
+      console.log(`Registered ${commands.length} slash command(s) in ${guildId}`);
       notes.push(`Registered ${commands.length} slash commands in ${guild.name}`);
     } catch (err) {
-      console.error(`failed to register slash commands in ${guildId}:`, err.message);
+      console.error(`Could not register the slash commands in ${guildId}:`, err.message);
       notes.push(`Could not register the slash commands in ${guild.name}`);
       code = CODE.WARNING;
     }
@@ -613,8 +825,7 @@ client.once(Events.ClientReady, async (readyClient) => {
       if (scheduled) {
         notes.push(`Waiting to give the member role to ${scheduled} member(s)`);
       }
-    } catch (err) {
-      console.error(`failed to catch up member roles in ${guildId}:`, err.message);
+    } catch {
       notes.push(`Could not read the members of ${guild.name}`);
       code = CODE.WARNING;
     }
@@ -626,7 +837,12 @@ client.once(Events.ClientReady, async (readyClient) => {
 
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
-    // Every command and control of the bot needs the access role or an admin.
+    if (interaction.isChatInputCommand() && interaction.commandName === "authorize") {
+      await handleAuthorize(interaction);
+      return;
+    }
+
+    // Every other command and control needs the access role or an administrator.
     if (!canUse(interaction)) {
       await denied(interaction);
       return;
@@ -659,32 +875,42 @@ client.on(Events.InteractionCreate, async (interaction) => {
       await handlePresenceModal(interaction);
     }
   } catch (err) {
-    console.error("failed to handle an interaction:", err.message);
+    console.error("Could not handle an interaction:", err.message);
   }
 });
 
 // A new member has no access at first. After the wait, give them the role.
 client.on(Events.GuildMemberAdd, (member) => scheduleMemberRole(member, CONFIG.joinWaitMs));
 
-client.on(Events.Error, (err) => console.error("client error:", err.message));
+client.on(Events.Error, (err) => console.error("Client error:", err.message));
 
 const token = process.env.DISCORD_TOKEN;
 if (!token) {
-  console.error("DISCORD_TOKEN is not set. Add it to the deployment environment variables.");
+  console.error("DISCORD_TOKEN is not set. Add it in the deploy environment variables.");
   process.exit(1);
 }
 
 client.login(token).catch((err) => {
-  console.error("failed to log in:", err.message);
+  console.error("Could not log in:", err.message);
   process.exit(1);
 });
 
-// The bot needs no port of its own. Homedroid Deploy expects one, so this
-// small server reports that the app is alive.
+// The bot needs no port of its own. Homedroid Deploy expects one, so this small
+// server answers the health check and the sign in callback.
 http
   .createServer((req, res) => {
+    const url = new URL(req.url, CONFIG.publicUrl);
+
+    if (url.pathname === "/oauth/callback") {
+      handleOAuthCallback(res, url).catch((err) => {
+        console.error("Could not finish the sign in:", err.message);
+        page(res, 500, "Sign in failed", "Please try again from Discord with /authorize.");
+      });
+      return;
+    }
+
     res.writeHead(200, { "content-type": "text/plain" });
-    const state = client.isReady() ? "TFH Automation online" : "starting";
+    const state = client.isReady() ? "TFH Automation online" : "TFH Automation starting";
     const log = CONFIG.logUrl
       ? `logging: on, last ok: ${logState.lastOk || "none"}`
       : "logging: off";
@@ -692,7 +918,7 @@ http
     const errors = `log error: ${logState.lastError || "none"}, save error: ${logState.saveError || "none"}`;
     res.end(`${state} | ${log} | ${saved} | ${errors}`);
   })
-  .listen(CONFIG.healthPort, () => console.log(`health check on port ${CONFIG.healthPort}`));
+  .listen(CONFIG.healthPort, () => console.log(`Listening on port ${CONFIG.healthPort}`));
 
 // Stop cleanly, so Homedroid can restart the bot without a hanging process.
 for (const signal of ["SIGTERM", "SIGINT"]) {

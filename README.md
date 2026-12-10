@@ -3,28 +3,66 @@
 The Discord bot of Transport for Helsinki. It runs on an Android phone through
 Homedroid Deploy.
 
-## What it does
+## Commands
 
-- `/ping` — answers with an embed that shows the round trip and the API latency.
-- `/admin` — an embed panel. Under it, one dropdown, **More admin actions**.
-  **Change bot status** opens a second embed with the status choices.
-  **Change rotating presence** opens a second embed with the lines and a button
-  for the form, one status message per line.
+| Command | What it does |
+| --- | --- |
+| `/ping` | Shows the round trip and the API latency in an embed. |
+| `/admin` | Opens the panel for the bot status and the rotating presence. |
+| `/authorize` | Signs a member in with Discord and gives them the access role. |
 
-Only members with the access role `1580378286167429250`, and administrators, can
-use the bot. Every other member gets an embed that says so, and the attempt is
-logged with code `404`.
-- When a member joins, the member waits 3 minutes with no access, then the bot
-  adds the role `1580361242751672470`.
-- After a restart, the bot checks members again and gives the role to the ones
-  that already waited.
-- When the bot starts, it sends an embed to the channel `1580366913958187079`.
-
-## Rules for answers
+## Rules for every answer
 
 - Every answer is an embed.
 - Never a private (ephemeral) embed.
-- Every embed footer is `TFH Automation | HH:MM | requested by <user>`.
+- Every embed ends with the footer `TFH Automation | HH:MM | requested by <user>`.
+
+## What the bot does by itself
+
+- A new member waits 3 minutes with no access, then the bot adds the role
+  `1580361242751672470`.
+- After a restart the bot checks the members again, so a member who joined
+  before the restart still gets the role.
+- When the bot starts, it sends an embed to the channel `1580366913958187079`
+  with the status code and the startup logs.
+
+## Who may use the bot
+
+Members with the access role `1580378286167429250`, and the server
+administrators. Everyone else gets an embed that says so, and the try is logged
+with code `404`.
+
+`/authorize` gives the access role to a member who signs in with Discord. It
+does not need the role itself.
+
+## Status codes
+
+| Code | Meaning |
+| --- | --- |
+| `101` | Clear. The action worked. |
+| `202` | Warning. Something needs a look. |
+| `303` | Error. An action failed. |
+| `404` | Access denied. |
+
+## Logs
+
+Every action goes to the Google Sheet, tab **LOGS**: B = author, C = action,
+D = timestamp, E = status code. The first row used is row 4.
+
+The bot cannot log in to Google, so a small Apps Script app in the sheet does
+the writing. See `apps-script/Code.gs` and the steps at the top of that file.
+
+Without `LOG_WEBHOOK_URL` the bot still works, but it logs nothing.
+
+## Saved state
+
+The status and the rotating messages are written to
+`tfh-automation-state.json` in the home folder, outside the deploy folder, on
+every change. They come back at start, so a restart, a phone reboot and a new
+deploy all keep them.
+
+The health check shows the path and what is loaded, for example
+`status: idle, presences: 3`.
 
 ## Run it
 
@@ -33,56 +71,29 @@ npm install
 DISCORD_TOKEN=... npm start
 ```
 
-`DISCORD_TOKEN` comes from the deploy environment variables in Homedroid. Do not
-commit it.
+## Environment variables
 
-The app also listens on `$PORT` and answers a plain text health check there,
-because Homedroid Deploy expects a port.
+| Name | Needed for |
+| --- | --- |
+| `DISCORD_TOKEN` | The bot login. Always needed. |
+| `LOG_WEBHOOK_URL` | The Google Sheet logs. |
+| `CLIENT_SECRET` | The Discord sign in for `/authorize`. |
+| `CLIENT_ID` | Only if the bot cannot read its own application id. |
+| `PUBLIC_URL` | The address Discord returns to. Default `http://192.168.68.50:8099`. |
+
+## Discord settings
+
+- Turn on **Server Members Intent** in the Discord Developer Portal, otherwise
+  the bot never sees joins.
+- Give the bot **Manage Roles**, and put its role above the two roles it gives.
+- For `/authorize`, open **OAuth2 → General** and add the redirect
+  `http://192.168.68.50:8099/oauth/callback`. Copy the **Client Secret** into
+  `CLIENT_SECRET`.
 
 ## Deploy
 
 Homedroid Deploy builds this repository with `npm install` and starts it with
 `node index.js`. Every push to `main` deploys again after about 5 minutes.
 
-## Logs
-
-Every action goes to the Google Sheet, tab **LOGS**: B = author, C = action,
-D = timestamp, E = status code. The first row used is row 4. Example:
-
-| B | C | D | E |
-| --- | --- | --- | --- |
-| guru_guru1x | Ran /ping | 10.12.2026 02:15 | 101 |
-
-Status codes:
-
-- `101` clear: the action worked.
-- `202` warning: something needs a look, for example a failed command
-  registration or a failed member read.
-- `303` error: an action failed.
-- `404` access denied: the member had no right, or the bot had no permission.
-
-The bot cannot log in to Google, so a small Apps Script app in the sheet does
-the writing:
-
-1. Open the sheet, then **Extensions → Apps Script**.
-2. Replace the code with `apps-script/Code.gs` from this folder, and save.
-3. **Deploy → New deployment → Web app**. Execute as **Me**, access **Anyone**.
-4. Copy the web app URL and set it as `LOG_WEBHOOK_URL` in the Homedroid deploy
-   environment variables.
-
-Without `LOG_WEBHOOK_URL` the bot still works, but it logs nothing.
-
-## Saved state
-
-The status and the rotating presences are written to `tfh-automation-state.json`
-in the home folder, outside the deploy folder, on every change. They come back
-at start. A restart, a reboot of the phone, and a new deploy all keep them.
-
-The health check tells the full path of the file and what is loaded, for example
-`status: dnd, presences: 2`.
-
-## Discord settings
-
-- Turn on **Server Members Intent** in the Discord Developer Portal, otherwise
-  the bot never sees joins.
-- Give the bot **Manage Roles**, and put its role above the member role.
+The app also listens on `$PORT` and answers the health check there, because
+Homedroid Deploy expects a port.
