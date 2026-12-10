@@ -3,76 +3,153 @@
 // Draws the speed chart of a shift as a PNG image.
 //
 // The image is made here, without an image package: the pixels go into a
-// buffer, zlib turns the buffer into a PNG, and a small 5x7 font draws the
-// labels. The picture is drawn three times too large and then averaged down,
-// so the lines and the corners come out smooth.
+// buffer and zlib turns the buffer into a PNG. The text uses a stroke font, so
+// the letters stay clean at any size. The picture is drawn three times too
+// large and then averaged down, which makes the lines and the edges smooth.
 
 const zlib = require("node:zlib");
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-// One glyph is 5 pixels wide and 7 pixels high.
-const FONT = {
-  " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
-  "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
-  "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
-  "2": ["01110", "10001", "00001", "00010", "00100", "01000", "11111"],
-  "3": ["11111", "00010", "00100", "00010", "00001", "10001", "01110"],
-  "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
-  "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
-  "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
-  "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
-  "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
-  "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
-  A: ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
-  B: ["11110", "10001", "10001", "11110", "10001", "10001", "11110"],
-  C: ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
-  D: ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
-  E: ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
-  F: ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
-  G: ["01110", "10001", "10000", "10111", "10001", "10001", "01111"],
-  H: ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
-  I: ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
-  J: ["00111", "00010", "00010", "00010", "00010", "10010", "01100"],
-  K: ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
-  L: ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
-  M: ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
-  N: ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
-  O: ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
-  P: ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
-  Q: ["01110", "10001", "10001", "10001", "10101", "10010", "01101"],
-  R: ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
-  S: ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
-  T: ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
-  U: ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
-  V: ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
-  W: ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
-  X: ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
-  Y: ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
-  Z: ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
-  ":": ["00000", "00100", "00100", "00000", "00100", "00100", "00000"],
-  ".": ["00000", "00000", "00000", "00000", "00000", "00110", "00110"],
-  "-": ["00000", "00000", "00000", "11111", "00000", "00000", "00000"],
-  "/": ["00001", "00001", "00010", "00100", "01000", "10000", "10000"],
-  "(": ["00010", "00100", "01000", "01000", "01000", "00100", "00010"],
-  ")": ["01000", "00100", "00010", "00010", "00010", "00100", "01000"],
-  "?": ["01110", "10001", "00001", "00010", "00100", "00000", "00100"],
+// A letter is drawn with straight strokes on a box that is 4 units wide and
+// 6 units tall: [x, y] with the origin at the top left. y = 0 is the top.
+const GLYPH_WIDTH = 4;
+const GLYPH_HEIGHT = 6;
+const GLYPH_ADVANCE = 5.4;
+
+const GLYPHS = {
+  " ": [],
+  A: [
+    [[0, 6], [0, 2], [2, 0], [4, 2], [4, 6]],
+    [[0, 3.6], [4, 3.6]],
+  ],
+  B: [
+    [[0, 6], [0, 0]],
+    [[0, 0], [3, 0], [4, 1], [4, 2], [3, 3], [0, 3]],
+    [[0, 3], [3, 3], [4, 4], [4, 5], [3, 6], [0, 6]],
+  ],
+  C: [[[4, 0.6], [3, 0], [1, 0], [0, 1], [0, 5], [1, 6], [3, 6], [4, 5.4]]],
+  D: [
+    [[0, 0], [0, 6]],
+    [[0, 0], [3, 0], [4, 1], [4, 5], [3, 6], [0, 6]],
+  ],
+  E: [
+    [[4, 0], [0, 0], [0, 6], [4, 6]],
+    [[0, 3], [3, 3]],
+  ],
+  F: [
+    [[4, 0], [0, 0], [0, 6]],
+    [[0, 3], [3, 3]],
+  ],
+  G: [
+    [
+      [4, 0.8], [3, 0], [1, 0], [0, 1], [0, 5], [1, 6], [3, 6],
+      [4, 5], [4, 3.2], [2.4, 3.2],
+    ],
+  ],
+  H: [
+    [[0, 0], [0, 6]],
+    [[4, 0], [4, 6]],
+    [[0, 3], [4, 3]],
+  ],
+  I: [
+    [[0, 0], [4, 0]],
+    [[2, 0], [2, 6]],
+    [[0, 6], [4, 6]],
+  ],
+  J: [[[4, 0], [4, 5], [3, 6], [1, 6], [0, 5]]],
+  K: [
+    [[0, 0], [0, 6]],
+    [[4, 0], [0, 3.8]],
+    [[1.4, 2.7], [4, 6]],
+  ],
+  L: [[[0, 0], [0, 6], [4, 6]]],
+  M: [[[0, 6], [0, 0], [2, 3.2], [4, 0], [4, 6]]],
+  N: [[[0, 6], [0, 0], [4, 6], [4, 0]]],
+  O: [[[1, 0], [3, 0], [4, 1], [4, 5], [3, 6], [1, 6], [0, 5], [0, 1], [1, 0]]],
+  P: [[[0, 6], [0, 0], [3, 0], [4, 1], [4, 2], [3, 3], [0, 3]]],
+  Q: [
+    [[1, 0], [3, 0], [4, 1], [4, 5], [3, 6], [1, 6], [0, 5], [0, 1], [1, 0]],
+    [[2.4, 4.4], [4, 6]],
+  ],
+  R: [
+    [[0, 6], [0, 0], [3, 0], [4, 1], [4, 2], [3, 3], [0, 3]],
+    [[1.8, 3], [4, 6]],
+  ],
+  S: [
+    [
+      [4, 0.6], [3, 0], [1, 0], [0, 1], [0, 2], [1, 3], [3, 3],
+      [4, 4], [4, 5], [3, 6], [1, 6], [0, 5.4],
+    ],
+  ],
+  T: [
+    [[0, 0], [4, 0]],
+    [[2, 0], [2, 6]],
+  ],
+  U: [[[0, 0], [0, 5], [1, 6], [3, 6], [4, 5], [4, 0]]],
+  V: [[[0, 0], [2, 6], [4, 0]]],
+  W: [[[0, 0], [1, 6], [2, 3.4], [3, 6], [4, 0]]],
+  X: [
+    [[0, 0], [4, 6]],
+    [[4, 0], [0, 6]],
+  ],
+  Y: [
+    [[0, 0], [2, 3], [4, 0]],
+    [[2, 3], [2, 6]],
+  ],
+  Z: [[[0, 0], [4, 0], [0, 6], [4, 6]]],
+  "0": [[[1, 0], [3, 0], [4, 1], [4, 5], [3, 6], [1, 6], [0, 5], [0, 1], [1, 0]]],
+  "1": [[[1, 1.2], [2, 0], [2, 6]]],
+  "2": [[[0, 1], [1, 0], [3, 0], [4, 1], [4, 2], [0, 6], [4, 6]]],
+  "3": [
+    [[0, 0.6], [1, 0], [3, 0], [4, 1], [3, 3], [1.2, 3]],
+    [[3, 3], [4, 4], [4, 5], [3, 6], [1, 6], [0, 5.4]],
+  ],
+  "4": [[[3, 6], [3, 0], [0, 4.2], [4, 4.2]]],
+  "5": [
+    [[4, 0], [0, 0], [0, 2.8], [3, 2.8], [4, 3.8], [4, 5], [3, 6], [1, 6], [0, 5.4]],
+  ],
+  "6": [
+    [[3.4, 0], [1, 0], [0, 1], [0, 5], [1, 6], [3, 6], [4, 5], [4, 4], [3, 3], [1, 3], [0, 4]],
+  ],
+  "7": [[[0, 0], [4, 0], [1.6, 6]]],
+  "8": [
+    [[1, 0], [3, 0], [4, 1], [3, 3], [1, 3], [0, 1], [1, 0]],
+    [[1, 3], [0, 4], [0, 5], [1, 6], [3, 6], [4, 5], [4, 4], [3, 3]],
+  ],
+  "9": [
+    [[1, 6], [3, 6], [4, 5], [4, 1], [3, 0], [1, 0], [0, 1], [0, 2], [1, 3], [3, 3], [4, 2]],
+  ],
+  ".": [[[2, 5.7], [2, 5.9]]],
+  ",": [[[2.2, 5.2], [1.8, 6.2]]],
+  ":": [
+    [[2, 1.9], [2, 2.1]],
+    [[2, 4.9], [2, 5.1]],
+  ],
+  "-": [[[1, 3], [3, 3]]],
+  "/": [[[0, 6], [4, 0]]],
+  "(": [[[3, 0], [1.4, 2], [1.4, 4], [3, 6]]],
+  ")": [[[1, 0], [2.6, 2], [2.6, 4], [1, 6]]],
+  "?": [
+    [[0, 1], [1, 0], [3, 0], [4, 1], [4, 2], [2, 3.4]],
+    [[2, 5.4], [2, 5.9]],
+  ],
 };
 
 const STYLE = {
-  width: 1000,
-  height: 470,
+  width: 1440,
+  height: 800,
   // The picture is drawn this many times too large, then averaged down.
   supersample: 3,
-  // Room for the axis labels: the speed on the left, the speed limits on the right.
-  left: 80,
-  right: 150,
-  top: 64,
-  bottom: 56,
+  // Room for the labels: the speed on the left, the speed limits on the right.
+  left: 170,
+  right: 260,
+  top: 130,
+  bottom: 110,
   background: "#ffffff",
   axis: "#c9ccd1",
   grid: "#eef0f2",
-  label: "#6b7078",
+  label: "#5b6068",
   line: "#ed4245",
   limit: "#b0b5bc",
   stop: "#4f545c",
@@ -81,6 +158,13 @@ const STYLE = {
     caution: "#e0a800",
     stop: "#d13438",
   },
+};
+
+const TEXT = {
+  tick: 26,
+  legend: 22,
+  signal: 20,
+  axis: 22,
 };
 
 /** "#5865f2" is [88, 101, 242]. */
@@ -151,8 +235,8 @@ function encodePng(width, height, rgb) {
 }
 
 /**
- * A small bitmap with the drawing calls the chart needs. The calls use the
- * size of the final picture; the bitmap keeps a larger buffer inside.
+ * A bitmap with the drawing calls the chart needs. The calls use the size of
+ * the final picture; the bitmap keeps a larger buffer inside.
  */
 class Bitmap {
   constructor(width, height, supersample, background) {
@@ -249,13 +333,13 @@ class Bitmap {
     }
   }
 
-  dashedLine(y, x0, x1, color, dash = 7, gap = 6, size = 2) {
+  dashedLine(y, x0, x1, color, dash = 9, gap = 8, size = 2) {
     for (let x = x0; x < x1; x += dash + gap) {
       this.fill(x, y, Math.min(dash, x1 - x), size, color);
     }
   }
 
-  verticalDashes(x, y0, y1, color, dash = 6, gap = 6, size = 2) {
+  verticalDashes(x, y0, y1, color, dash = 7, gap = 8, size = 2) {
     for (let y = y0; y < y1; y += dash + gap) {
       this.fill(x, y, size, Math.min(dash, y1 - y), color);
     }
@@ -277,34 +361,44 @@ class Bitmap {
     }
   }
 
-  textWidth(text, scale = 2) {
-    return String(text).length * 6 * scale - scale;
+  /** The text is one size tall from the top of a capital letter to the bottom. */
+  textWidth(text, size) {
+    const unit = size / GLYPH_HEIGHT;
+    return String(text).length * GLYPH_ADVANCE * unit - (GLYPH_ADVANCE - GLYPH_WIDTH) * unit;
   }
 
-  text(x, y, text, color, scale = 2) {
+  text(x, y, text, color, size = TEXT.tick) {
+    const unit = size / GLYPH_HEIGHT;
+    const thickness = Math.max(1.4, size * 0.13);
     let cursor = x;
 
     for (const char of String(text).toUpperCase()) {
-      const glyph = FONT[char] || FONT["?"];
+      const strokes = GLYPHS[char] || GLYPHS["?"];
 
-      glyph.forEach((row, rowIndex) => {
-        for (let column = 0; column < row.length; column += 1) {
-          if (row[column] === "1") {
-            this.fill(cursor + column * scale, y + rowIndex * scale, scale, scale, color);
-          }
+      for (const stroke of strokes) {
+        for (let i = 1; i < stroke.length; i += 1) {
+          const ax = cursor + stroke[i - 1][0] * unit;
+          const ay = y + stroke[i - 1][1] * unit;
+          const bx = cursor + stroke[i][0] * unit;
+          const by = y + stroke[i][1] * unit;
+
+          this.line(ax, ay, bx, by, color, thickness);
+          // A small dot at each corner closes the join of two strokes.
+          this.dot(ax, ay, thickness / 2, color);
+          this.dot(bx, by, thickness / 2, color);
         }
-      });
+      }
 
-      cursor += 6 * scale;
+      cursor += GLYPH_ADVANCE * unit;
     }
   }
 
-  rightText(x, y, text, color, scale = 2) {
-    this.text(x - this.textWidth(text, scale), y, text, color, scale);
+  rightText(x, y, text, color, size = TEXT.tick) {
+    this.text(x - this.textWidth(text, size), y, text, color, size);
   }
 
-  centerText(cx, y, text, color, scale = 2) {
-    this.text(cx - Math.round(this.textWidth(text, scale) / 2), y, text, color, scale);
+  centerText(cx, y, text, color, size = TEXT.tick) {
+    this.text(cx - Math.round(this.textWidth(text, size) / 2), y, text, color, size);
   }
 
   /** Averaging the small squares down gives the smooth edges. */
@@ -471,7 +565,7 @@ function renderShiftChart(samples, options = {}) {
   );
 
   if (list.length < 2) {
-    chart.centerText(STYLE.width / 2, STYLE.height / 2 - 14, "No speed data yet", color.label, 3);
+    chart.centerText(STYLE.width / 2, STYLE.height / 2 - 30, "No speed data yet", color.label, 44);
     return chart.toPng();
   }
 
@@ -492,7 +586,7 @@ function renderShiftChart(samples, options = {}) {
   for (let value = 0; value <= yMax; value += speedStep) {
     const y = Math.round(yOf(value));
     chart.fill(left, y, right - left, 1, color.grid);
-    chart.rightText(left - 14, y - 7, value, color.label);
+    chart.rightText(left - 26, y - 13, value, color.label, TEXT.tick);
   }
 
   // The grid of the time axis.
@@ -500,7 +594,7 @@ function renderShiftChart(samples, options = {}) {
   for (let t = 0; t <= duration; t += step) {
     const x = Math.round(xOf(t));
     chart.fill(x, top, 1, bottom - top, color.grid);
-    chart.centerText(x, bottom + 10, Math.round(t), color.label);
+    chart.centerText(x, bottom + 20, Math.round(t), color.label, TEXT.tick);
   }
 
   // The axes.
@@ -515,15 +609,14 @@ function renderShiftChart(samples, options = {}) {
 
     const y = Math.round(yOf(limit));
     chart.dashedLine(y, left + 2, right, color.limit);
-    chart.text(right + 10, y - 7, `${limit} limit`, color.limit);
+    chart.text(right + 22, y - 11, `${limit} limit`, color.limit, TEXT.axis);
   }
 
   // The stops: a dotted line, a mark on the time axis and a short label.
-  const stops = stopTimes(list);
-  for (const t of stops) {
+  for (const t of stopTimes(list)) {
     const x = Math.round(xOf(t));
-    chart.verticalDashes(x, top + 2, bottom, mix(color.stop, color.background, 0.32), 2, 7, 2);
-    chart.fill(x - 4, bottom - 5, 8, 8, color.stop);
+    chart.verticalDashes(x, top + 2, bottom, mix(color.stop, color.background, 0.32), 4, 10, 2);
+    chart.fill(x - 7, bottom - 9, 14, 14, color.stop);
   }
 
   // The signals: a faint dashed line, a triangle at the top and the name.
@@ -536,11 +629,11 @@ function renderShiftChart(samples, options = {}) {
     const tint = color.signal[state];
     const x = Math.round(xOf(signal.t));
 
-    chart.verticalDashes(x, top + 2, bottom, mix(tint, color.background, 0.3), 7, 7, 2);
-    chart.triangleDown(x, top - 14, 11, 12, tint);
+    chart.verticalDashes(x, top + 2, bottom, mix(tint, color.background, 0.3), 11, 11, 2);
+    chart.triangleDown(x, top - 26, 20, 22, tint);
 
     if (signal.name) {
-      chart.centerText(x, top - 34, signal.name, tint);
+      chart.centerText(x, top - 64, signal.name, tint, TEXT.signal);
     }
   }
 
@@ -548,32 +641,33 @@ function renderShiftChart(samples, options = {}) {
   const curve = smoothCurve(
     list.map((sample) => ({ x: xOf(sample.t), y: yOf(sample.speed) })),
   );
-  chart.polyline(curve, color.line, 3);
+  chart.polyline(curve, color.line, 5);
 
   const pointStep = list.length > 60 ? 5 : 1;
   for (let i = 0; i < list.length; i += pointStep) {
-    chart.dot(xOf(list[i].t), yOf(list[i].speed), 2.5, color.line);
+    chart.dot(xOf(list[i].t), yOf(list[i].speed), 4, color.line);
   }
 
   // The names of the axes.
-  chart.rightText(left - 14, top - 30, "km/h", color.label);
-  chart.rightText(right, bottom + 34, "Time (s)", color.label);
+  chart.rightText(left - 26, top - 64, "km/h", color.label, TEXT.axis);
+  chart.rightText(right, bottom + 66, "Time (s)", color.label, TEXT.axis);
 
   // The legend, so the marks of the chart are easy to read.
   let cursor = left;
-  const legendY = 10;
+  const legendY = 20;
+  const swatch = 26;
 
   const legend = (draw, label) => {
     draw(cursor, legendY);
-    chart.text(cursor + 22, legendY, label, color.label);
-    cursor += 22 + chart.textWidth(label) + 24;
+    chart.text(cursor + swatch + 10, legendY, label, color.label, TEXT.legend);
+    cursor += swatch + 10 + chart.textWidth(label, TEXT.legend) + 40;
   };
 
-  legend((x, y) => chart.line(x, y + 7, x + 14, y + 7, color.line, 3), "Speed");
-  legend((x, y) => chart.fill(x + 2, y + 1, 9, 9, color.stop), "Stop");
-  legend((x, y) => chart.fill(x + 2, y + 1, 9, 9, color.signal.clear), "Clear");
-  legend((x, y) => chart.fill(x + 2, y + 1, 9, 9, color.signal.caution), "Caution");
-  legend((x, y) => chart.fill(x + 2, y + 1, 9, 9, color.signal.stop), "Stop signal");
+  legend((x, y) => chart.line(x, y + 10, x + 22, y + 10, color.line, 5), "Speed");
+  legend((x, y) => chart.fill(x + 5, y + 4, 16, 16, color.stop), "Stop");
+  legend((x, y) => chart.fill(x + 5, y + 4, 16, 16, color.signal.clear), "Clear");
+  legend((x, y) => chart.fill(x + 5, y + 4, 16, 16, color.signal.caution), "Caution");
+  legend((x, y) => chart.fill(x + 5, y + 4, 16, 16, color.signal.stop), "Stop signal");
 
   return chart.toPng();
 }

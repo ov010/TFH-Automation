@@ -68,8 +68,9 @@ the X axis, speed in km/h on the Y axis, a smooth red curve with a dot every
 No image package is needed; Node has `zlib`, which writes the PNG.
 
 The curve is a monotone cubic curve, so it runs without corners and never goes
-past the samples. The picture is drawn three times too large and averaged down,
-which makes the lines smooth.
+past the samples. The picture is 1440 x 800, drawn three times too large and
+averaged down, which makes the lines smooth. The text uses a stroke font, so
+the letters stay clean at that size.
 
 The marks:
 
