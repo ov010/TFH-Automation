@@ -8,8 +8,7 @@ Homedroid Deploy.
 | Command | What it does |
 | --- | --- |
 | `/ping` | Shows the round trip and the API latency in an embed. |
-| `/admin` | Opens the panel for the bot status and the rotating presence. |
-| `/authorize` | Signs a member in with Discord and gives them the access role. |
+| `/admin` | Opens the panel for the bot status and the rotating presence. Administrators only. |
 
 ## Rules for every answer
 
@@ -28,12 +27,13 @@ Homedroid Deploy.
 
 ## Who may use the bot
 
-Members with the access role `1580378286167429250`, and the server
-administrators. Everyone else gets an embed that says so, and the try is logged
-with code `404`.
+The role `1580378286167429250` gives a member every normal command, such as
+`/ping`. The admin commands, `/admin` and all its menus, need the
+**Administrator** permission.
 
-`/authorize` gives the access role to a member who signs in with Discord. It
-does not need the role itself.
+Everyone else gets an embed that says what is missing, and the try is logged
+with code `404`. Give the role in the server settings; the bot has no other
+sign in.
 
 ## Status codes
 
@@ -77,18 +77,12 @@ DISCORD_TOKEN=... npm start
 | --- | --- |
 | `DISCORD_TOKEN` | The bot login. Always needed. |
 | `LOG_WEBHOOK_URL` | The Google Sheet logs. |
-| `CLIENT_SECRET` | Optional. The sign in uses PKCE, so it works without this. |
-| `CLIENT_ID` | Only if the bot cannot read its own application id. |
-| `PUBLIC_URL` | The address Discord returns to. Default `http://192.168.68.50:8099`. |
 
 ## Discord settings
 
 - Turn on **Server Members Intent** in the Discord Developer Portal, otherwise
   the bot never sees joins.
 - Give the bot **Manage Roles**, and put its role above the two roles it gives.
-- For `/authorize`, open **OAuth2 → General** and add the redirect
-  `http://192.168.68.50:8099/oauth/callback`. A client secret is not needed:
-  the sign in uses PKCE.
 
 ## Deploy
 

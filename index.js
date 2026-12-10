@@ -7,7 +7,6 @@
 //   * it is public, never ephemeral (private),
 //   * its footer is "TFH Automation | HH:MM | requested by <user>".
 
-const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
@@ -50,9 +49,6 @@ const CONFIG = {
   logUrl: process.env.LOG_WEBHOOK_URL || "",
   // Status and presence are saved here, so they survive a restart.
   stateFile: stateFile(),
-  // Address that Discord returns to after the OAuth sign in.
-  publicUrl: (process.env.PUBLIC_URL || "http://192.168.68.50:8099").replace(/\/$/, ""),
-  clientSecret: process.env.CLIENT_SECRET || "",
 };
 
 /** Picks a place for the saved state that a new deploy does not replace. */
@@ -212,17 +208,18 @@ async function logAction(author, action, code = CODE.CLEAR) {
 // Discord sends the member and their roles with every interaction, so the check
 // always uses the roles the member has at that moment.
 
-function canUse(interaction) {
-  const member = interaction.member;
-  if (!member) {
-    return false;
-  }
+/** Administrators may do everything, including the admin commands. */
+function isAdmin(interaction) {
+  return Boolean(interaction.member?.permissions?.has(PermissionFlagsBits.Administrator));
+}
 
-  if (member.permissions?.has(PermissionFlagsBits.Administrator)) {
+/** The access role, or an administrator, may use the normal commands. */
+function canUse(interaction) {
+  if (isAdmin(interaction)) {
     return true;
   }
 
-  return Boolean(member.roles?.cache?.has(CONFIG.accessRoleId));
+  return Boolean(interaction.member?.roles?.cache?.has(CONFIG.accessRoleId));
 }
 
 /** The public "no access" answer, still an embed with the footer. */
@@ -231,13 +228,26 @@ function denied(interaction) {
 
   const embed = embedFor(interaction.user.username)
     .setTitle("You have no access to TFH Automation")
-    .setDescription(
-      [
-        `You need the <@&${CONFIG.accessRoleId}> role.`,
-        "",
-        "Run `/authorize` to give it to yourself, or ask an administrator.",
-      ].join("\n"),
-    );
+    .setDescription(`You need the <@&${CONFIG.accessRoleId}> role to use this command.`);
+
+  if (!interaction.isRepliable() || interaction.deferred || interaction.replied) {
+    return Promise.resolve();
+  }
+
+  return interaction.reply({ embeds: [embed] });
+}
+
+/** The public "administrators only" answer for the admin commands. */
+function adminOnly(interaction) {
+  void logAction(
+    interaction.user.username,
+    "Tried to use an admin command without being an administrator",
+    CODE.DENIED,
+  );
+
+  const embed = embedFor(interaction.user.username)
+    .setTitle("Administrators only")
+    .setDescription("The admin panel is for the server administrators.");
 
   if (!interaction.isRepliable() || interaction.deferred || interaction.replied) {
     return Promise.resolve();
@@ -541,189 +551,6 @@ async function handlePing(interaction) {
   void logAction(interaction.user.username, "Ran /ping", CODE.CLEAR);
 }
 
-// ---- /authorize -------------------------------------------------------------------------
-// A member signs in with Discord once. The bot then reads the Discord user and
-// gives that member the access role. The flow uses PKCE, so no client secret is
-// needed.
-
-// state -> { userId, verifier, expires }, kept for 10 minutes.
-const pendingSignIns = new Map();
-
-function base64Url(buffer) {
-  return buffer.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function clientId() {
-  return process.env.CLIENT_ID || client.application?.id || "";
-}
-
-function redirectUri() {
-  return `${CONFIG.publicUrl}/oauth/callback`;
-}
-
-/** Makes a sign in link for one member, and remembers how to check it. */
-function authorizeUrl(userId) {
-  // Drop the sign ins that were never finished.
-  for (const [key, value] of pendingSignIns) {
-    if (value.expires < Date.now()) {
-      pendingSignIns.delete(key);
-    }
-  }
-
-  const verifier = base64Url(crypto.randomBytes(32));
-  const challenge = base64Url(crypto.createHash("sha256").update(verifier).digest());
-  const state = base64Url(crypto.randomBytes(16));
-
-  pendingSignIns.set(state, { userId, verifier, expires: Date.now() + 10 * 60 * 1000 });
-
-  const params = new URLSearchParams({
-    client_id: clientId(),
-    response_type: "code",
-    scope: "identify",
-    redirect_uri: redirectUri(),
-    state,
-    code_challenge: challenge,
-    code_challenge_method: "S256",
-    prompt: "consent",
-  });
-
-  return `https://discord.com/oauth2/authorize?${params.toString()}`;
-}
-
-async function handleAuthorize(interaction) {
-  if (!clientId()) {
-    void logAction(
-      interaction.user.username,
-      "Tried /authorize while the application id is not known",
-      CODE.WARNING,
-    );
-
-    await interaction.reply({
-      embeds: [
-        embedFor(interaction.user.username)
-          .setTitle("Sign in is not ready")
-          .setDescription("The bot cannot read its application id yet. Try again in a minute."),
-      ],
-    });
-    return;
-  }
-
-  const button = new ButtonBuilder()
-    .setLabel("Sign in with Discord")
-    .setStyle(ButtonStyle.Link)
-    .setURL(authorizeUrl(interaction.user.id));
-
-  await interaction.reply({
-    embeds: [
-      embedFor(interaction.user.username)
-        .setTitle("Authorize TFH Automation")
-        .setDescription(
-          [
-            "Press the button and sign in with your Discord account.",
-            "The bot then gives you the access role.",
-          ].join("\n"),
-        ),
-    ],
-    components: [new ActionRowBuilder().addComponents(button)],
-  });
-}
-
-/** Answers the browser after Discord sends the member back. */
-function page(res, status, title, text) {
-  res.writeHead(status, { "content-type": "text/html; charset=utf-8" });
-  res.end(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
-      `<title>${title}</title>` +
-      `<style>body{font-family:system-ui,sans-serif;background:#1e1f22;color:#e6e6e6;` +
-      `display:grid;place-items:center;height:100vh;margin:0}` +
-      `div{background:#2b2d31;padding:32px 40px;border-radius:12px;max-width:520px}` +
-      `h1{font-size:20px;margin:0 0 12px}p{line-height:1.5;color:#b5bac1;margin:0}</style>` +
-      `</head><body><div><h1>${title}</h1><p>${text}</p></div></body></html>`,
-  );
-}
-
-async function handleOAuthCallback(res, url) {
-  const code = url.searchParams.get("code");
-  const state = url.searchParams.get("state");
-  const pending = state ? pendingSignIns.get(state) : null;
-
-  if (url.searchParams.get("error")) {
-    page(res, 400, "Sign in cancelled", "Discord did not finish the sign in. Try /authorize again.");
-    return;
-  }
-
-  if (!code || !state || !pending || pending.expires < Date.now()) {
-    page(res, 400, "Sign in failed", "This link is old. Run /authorize in Discord again.");
-    return;
-  }
-
-  pendingSignIns.delete(state);
-
-  try {
-    const body = new URLSearchParams({
-      client_id: clientId(),
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: redirectUri(),
-      code_verifier: pending.verifier,
-    });
-
-    if (CONFIG.clientSecret) {
-      body.set("client_secret", CONFIG.clientSecret);
-    }
-
-    const tokenResponse = await fetch("https://discord.com/api/oauth2/token", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body,
-    });
-
-    if (!tokenResponse.ok) {
-      throw new Error(`token request failed with ${tokenResponse.status}`);
-    }
-
-    const { access_token: accessToken } = await tokenResponse.json();
-
-    const userResponse = await fetch("https://discord.com/api/users/@me", {
-      headers: { authorization: `Bearer ${accessToken}` },
-    });
-
-    if (!userResponse.ok) {
-      throw new Error(`user request failed with ${userResponse.status}`);
-    }
-
-    const user = await userResponse.json();
-
-    if (user.id !== pending.userId) {
-      throw new Error("the sign in does not belong to the member who asked");
-    }
-
-    let given = false;
-    for (const guild of client.guilds.cache.values()) {
-      const member = await guild.members.fetch(user.id).catch(() => null);
-      if (!member) {
-        continue;
-      }
-
-      await member.roles.add(CONFIG.accessRoleId);
-      given = true;
-    }
-
-    if (!given) {
-      page(res, 200, "Not in the server", "Join the Transport For Helsinki server first, then try again.");
-      void logAction(user.username, "Tried to authorize without being in the server", CODE.DENIED);
-      return;
-    }
-
-    void logAction(user.username, "Authorized with Discord and got the access role", CODE.CLEAR);
-    page(res, 200, "You are authorized", "You can go back to Discord and use the bot.");
-  } catch (err) {
-    console.error("Sign in failed:", err.message);
-    void logAction("TFH Automation", `A sign in failed: ${err.message}`, CODE.ERROR);
-    page(res, 500, "Sign in failed", "Please try again from Discord with /authorize.");
-  }
-}
-
 // ---- Member role ------------------------------------------------------------------------
 
 async function giveMemberRole(member) {
@@ -817,10 +644,6 @@ const commands = [
     .setName("admin")
     .setDescription("Open the status and presence panel.")
     .toJSON(),
-  new SlashCommandBuilder()
-    .setName("authorize")
-    .setDescription("Sign in with Discord and get access to the bot.")
-    .toJSON(),
 ];
 
 loadState();
@@ -868,12 +691,7 @@ client.once(Events.ClientReady, async (readyClient) => {
 
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
-    if (interaction.isChatInputCommand() && interaction.commandName === "authorize") {
-      await handleAuthorize(interaction);
-      return;
-    }
-
-    // Every other command and control needs the access role or an administrator.
+    // The access role, or an administrator, may use the normal commands.
     if (!canUse(interaction)) {
       await denied(interaction);
       return;
@@ -883,8 +701,19 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (interaction.commandName === "ping") {
         await handlePing(interaction);
       } else if (interaction.commandName === "admin") {
+        // The admin commands are for administrators only.
+        if (!isAdmin(interaction)) {
+          await adminOnly(interaction);
+          return;
+        }
         await openPanel(interaction);
       }
+      return;
+    }
+
+    // Every control of the admin panel needs an administrator too.
+    if (!isAdmin(interaction)) {
+      await adminOnly(interaction);
       return;
     }
 
@@ -930,16 +759,6 @@ client.login(token).catch((err) => {
 // server answers the health check and the sign in callback.
 http
   .createServer((req, res) => {
-    const url = new URL(req.url, CONFIG.publicUrl);
-
-    if (url.pathname === "/oauth/callback") {
-      handleOAuthCallback(res, url).catch((err) => {
-        console.error("Could not finish the sign in:", err.message);
-        page(res, 500, "Sign in failed", "Please try again from Discord with /authorize.");
-      });
-      return;
-    }
-
     res.writeHead(200, { "content-type": "text/plain" });
     const state = client.isReady() ? "TFH Automation online" : "TFH Automation starting";
     const log = CONFIG.logUrl
@@ -947,8 +766,7 @@ http
       : "logging: off";
     const saved = `status: ${presence.status}, presences: ${presence.presets.length}, file: ${CONFIG.stateFile}`;
     const errors = `log error: ${logState.lastError || "none"}, save error: ${logState.saveError || "none"}`;
-    const oauth = `sign in: ${clientId() ? "ready" : "not ready"}`;
-    res.end(`${state} | ${log} | ${saved} | ${oauth} | ${errors}`);
+    res.end(`${state} | ${log} | ${saved} | ${errors}`);
   })
   .listen(CONFIG.healthPort, () => console.log(`Listening on port ${CONFIG.healthPort}`));
 
